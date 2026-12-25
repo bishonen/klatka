@@ -20,7 +20,7 @@ It runs entirely on your Mac. No picture is uploaded, and there is no account or
 
 ![Twelve moments from the same film](docs/film.jpg)
 
-You can edit everything on a timeline or a storyboard: trim, swap, reorder, slow down, reframe, retitle. "Another version" cuts the same material differently and keeps what you locked. Films export as HEVC in up to 4K, in 16:9, 9:16, 1:1 or 4:5.
+You can edit everything on a timeline or a storyboard: trim, swap, reorder, slow down, reframe, retitle. "Another version" cuts the same material differently and keeps what you locked. Films export as HEVC in 480p, 720p, 1080p, 1440p or 4K with 24, 25, 30, 50 or 60 frames per second, in 16:9, 9:16, 1:1 or 4:5.
 
 About a thousand free songs are built in as a list, by Scott Buckley, Kevin MacLeod and artists on the Internet Archive. You can listen before you choose, and your own files work too.
 
@@ -76,7 +76,7 @@ The app contains a tool that does the same without a window: `Klatka.app/Content
     klatka analyze --from 2026-05-01 --to 2026-05-31
     klatka make    --from 2026-05-01 --to 2026-05-31 --title "West Coast" --music song.mp3 --length 75 --out a.klatka
     klatka sheet   --project a.klatka --out sheet.jpg      # one frame per shot
-    klatka render  --project a.klatka --out a.mp4
+    klatka render  --project a.klatka --out a.mp4 --height 720 --fps 30
     klatka doctor                                          # says what is missing
 
 `klatka help` lists the rest. Some options for `make`: `--opening letters|behind|simple`, `--design classic|modern|editorial|quiet`, `--ending rewind|prints`, `--flair 0…1`, `--size 1080x1920`, `--seed 3`.

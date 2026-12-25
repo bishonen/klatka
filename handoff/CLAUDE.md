@@ -109,6 +109,8 @@ If they'd like you to make one:
     $K make --from 2026-07-01 --to 2026-07-07 --title "Summer" --music "$M/Kevin MacLeod - Carefree.mp3" --length 60 --out ~/Desktop/summer.klatka
     $K render --project ~/Desktop/summer.klatka --out ~/Desktop/summer.mp4
 
+`render` makes 4K with 30 frames per second. For something else add `--height 480|720|1080|1440` (the shorter side) or `--fps 24|25|50|60`.
+
 A `.klatka` file opens in the app with ⌘O.
 
 ## When something goes wrong

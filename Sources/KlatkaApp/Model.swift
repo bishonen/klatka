@@ -623,11 +623,18 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     }
     @Published var exporting: Double?
     private var stopExport = TokenBox()
-    func export(_ height: Int) {
-        guard var p = project else { return }
-        let k = Double(height) / Double(min(p.width, p.height))
-        p.width = Int(Double(p.width) * k / 2) * 2; p.height = Int(Double(p.height) * k / 2) * 2
-        let s = NSSavePanel(); s.allowedContentTypes = [.mpeg4Movie]; s.nameFieldStringValue = (p.title.isEmpty ? "Film" : p.title) + ".mp4"
+    @Published var choosingExport = false
+    @Published var exportHeight = Model.kept("exportHeight", Exporter.heights) ?? 2160 { didSet { keep("exportHeight", exportHeight) } }
+    @Published var exportRate = Model.kept("exportRate", Exporter.rates) ?? 30 { didSet { keep("exportRate", exportRate) } }
+    private static func kept<T: Equatable>(_ k: String, _ all: [T]) -> T? { testing || elsewhere ? nil : (UserDefaults.standard.object(forKey: k) as? T).flatMap { all.contains($0) ? $0 : nil } }
+    private func keep(_ k: String, _ v: Any) { if !Self.testing, !Self.elsewhere { UserDefaults.standard.set(v, forKey: k) } }
+    func export() {
+        guard let own = project else { return }
+        choosingExport = false
+        let p = own.sized(exportHeight, fps: exportRate)
+        // a small copy doesn't replace the big one by accident
+        let kind = (exportHeight == 2160 ? "" : " \(exportHeight)p") + (exportRate == own.fps ? "" : " \(Int(exportRate)) fps")
+        let s = NSSavePanel(); s.allowedContentTypes = [.mpeg4Movie]; s.nameFieldStringValue = (p.title.isEmpty ? "Film" : p.title) + kind + ".mp4"
         s.directoryURL = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
         guard s.runModal() == .OK, let u = s.url else { return }
         player.pause(); exporting = 0; stopExport = TokenBox()

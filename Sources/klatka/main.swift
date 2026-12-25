@@ -203,6 +203,8 @@ do {
     case "render":
         var p = try Project.load(URL(fileURLWithPath: opt("project")!))
         if let s = opt("size")?.split(separator: "x").compactMap({ Int($0) }), s.count == 2 { p.width = s[0]; p.height = s[1] }
+        p = p.sized(opt("height").flatMap(Int.init), fps: opt("fps").flatMap(Double.init))
+        guard (120...4320).contains(min(p.width, p.height)), (10...120).contains(p.fps) else { throw KlatkaError("--height goes from 120 to 4320, --fps from 10 to 120") }
         let out = URL(fileURLWithPath: opt("out") ?? "film.mp4")
         var t0 = Date()
         let a = opt("from").flatMap(Double.init) ?? 0, b = opt("to").flatMap(Double.init)
@@ -228,6 +230,7 @@ do {
           klatka analyze --from 2026-07-01 --to 2026-07-14
           klatka make --from 2026-07-01 --to 2026-07-14 --music song.mp3 --title "Summer" --out summer.klatka
           klatka render --project summer.klatka --out summer.mp4
+                 --height 480|720|1080|1440|2160 (the shorter side)     --fps 24|25|30|50|60
         """)
     }
 } catch { print("error: \(error)"); exit(1) }

@@ -333,6 +333,25 @@ public struct Project: Codable, Sendable {
         return lo
     }
 
+    /// The same film in another size and with another number of frames per second. Cuts are made for whole frames of the
+    /// old rate, so they move to the nearest new one: at 24 instead of 30 all of them would come a little late.
+    public func sized(_ short: Int? = nil, fps new: Double? = nil) -> Project {
+        var p = self
+        if let short {
+            let k = Double(short) / Double(min(width, height))
+            p.width = Int((Double(width) * k / 2).rounded()) * 2; p.height = Int((Double(height) * k / 2).rounded()) * 2
+        }
+        if let new, new != fps, new > 0 {
+            p.fps = new
+            for i in p.shots.indices.dropFirst() {
+                let x = (p.shots[i].start * new).rounded() / new, end = p.shots[i].end
+                guard x > p.shots[i - 1].start, x < end else { continue }
+                p.shots[i - 1].duration = x - p.shots[i - 1].start; p.shots[i].start = x; p.shots[i].duration = end - x
+            }
+        }
+        return p
+    }
+
     public static func load(_ u: URL) throws -> Project { try JSONDecoder().decode(Project.self, from: Data(contentsOf: u)) }
     public func save(_ u: URL) throws {
         let e = JSONEncoder(); e.outputFormatting = [.withoutEscapingSlashes]

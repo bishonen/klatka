@@ -18,6 +18,7 @@ import KlatkaCore
             if let z = value("--zoom").flatMap(Double.init) { m.zoom = z }
             if let k = value("--many").flatMap(Int.init), let i = m.selected { m.select(i + k, extend: true) }
             if CommandLine.arguments.contains("--help") { m.help = true }
+            if let h = value("--export").flatMap(Int.init) { m.exportHeight = h; m.choosingExport = true }
             if value("--music") != nil { m.browse = m.mode == .material ? .next : .film; m.listener.muted = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { if value("--music") == "web" { if let t = m.tracks.dropFirst(2).first, let u = URL(string: t.url) { m.listener.play(u, from: 50, length: t.seconds) } } else if m.songs.count > 3 { m.listener.play(m.songs[3], from: 61) } } }
             if CommandLine.arguments.contains("--play") { m.player.play() }
         }
@@ -27,7 +28,7 @@ import KlatkaCore
             guard let v = w.contentView?.superview ?? w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { exit(3) }
             v.layoutSubtreeIfNeeded()
             v.cacheDisplay(in: v.bounds, to: rep)
-            if m.trim == nil, !m.help, m.mode == .film, let f = m.player.view, let img = f.still() {
+            if m.trim == nil, !m.help, !m.choosingExport, m.mode == .film, let f = m.player.view, let img = f.still() {
                 // Metal content isn't part of the cached picture: put the current frame where the viewer is
                 let r = f.convert(f.bounds, to: v), a = CGFloat(img.width) / CGFloat(img.height), k = min(r.width / a, r.height)
                 NSGraphicsContext.saveGraphicsState()
@@ -104,8 +105,10 @@ import KlatkaCore
                 await drag(at(sh.start, v.midStrip + 24), at(sh.start + 0.33, v.midStrip + 24), .option)
                 check("drag a cut freely with ⌥ (\(String(format: "%.2f → %.2f", sh.start, m.project!.shots[i].start)))", abs(m.project!.shots[i].start - sh.start - 0.33) < 0.06); m.undoLast()
                 check("one undo per drag", abs(m.project!.shots[i].start - sh.start) < 0.001)
-                p = m.project!; let g = full.first { $0 > i + 1 }!; let id = p.shots[i].item.id
-                await drag(low(p.shots[i], 0.5), low(p.shots[g], 0.5)); check("drag a shot elsewhere", m.project!.shots[g].item.id == id); m.undoLast()
+                p = m.project!; let id = p.shots[i].item.id
+                if let g = full.first(where: { $0 > i + 1 }) {
+                    await drag(low(p.shots[i], 0.5), low(p.shots[g], 0.5)); check("drag a shot elsewhere", m.project!.shots[g].item.id == id); m.undoLast()
+                } else { print("skip  no second full shot in view to drag to") }
                 if let f = full.first(where: { let s = m.project!.shots[$0]; return s.item.kind == .video && s.item.duration > s.duration * 2 + 3 && s.cells[0].sourceIn > 1.2 }) {
                     let s0 = m.project!.shots[f]; await drag(low(s0, 0.3), NSPoint(x: low(s0, 0.3).x + 40, y: low(s0, 0.3).y), .option)
                     check("⌥ drag shows another part of the video", m.project!.shots[f].cells[0].sourceIn < s0.cells[0].sourceIn - 0.1 && m.project!.shots[f].start == s0.start); m.undoLast()
@@ -125,6 +128,14 @@ import KlatkaCore
                 let was = m.project!.shots[sel!].item.id; await key("r", 15); check("R next picture", m.project!.shots[sel!].item.id != was); await key("R", 15, .shift); check("⇧R picture before", m.project!.shots[sel!].item.id == was)
                 let c0 = m.project!.shots.count; await key("\u{7F}", 51); check("⌫ removes", m.project!.shots.count == c0 - 1); m.undoLast()
                 await key("?", 44, .shift); let hp = m.help; await key("\u{1B}", 53); check("? opens the help, esc closes it", hp && !m.help)
+                m.choosingExport = true; await key("\u{1B}", 53); check("esc closes the export panel", !m.choosingExport)
+                let own = m.project!
+                for r in Exporter.rates {
+                    let q = own.sized(720, fps: r), pairs = zip(q.shots, q.shots.dropFirst())
+                    let whole = pairs.allSatisfy { abs($0.end - $1.start) < 1e-6 && $0.duration > 0 } && abs(q.duration - own.duration) < 1e-6 && q.shots.count == own.shots.count
+                    let near = zip(q.shots, own.shots).allSatisfy { abs($0.start - $1.start) <= 0.5 / r + 1e-6 }, on = r == own.fps || q.shots.dropFirst().allSatisfy { abs(($0.start * r).rounded() - $0.start * r) < 1e-6 }
+                    check("export at \(Int(r)) fps: no gaps, cuts on whole frames", whole && near && on && min(q.width, q.height) == 720 && q.width % 2 == 0)
+                }
                 m.mode = .board; await rest(500); m.player.seek(60); await key(" ", 49); check("space in the storyboard plays the film", m.mode == .film && m.player.playing); m.player.pause()
                 await until(8) { m.player.view?.ready(at: m.player.now) == true }; check("the picture is there after coming back", m.player.view?.window != nil && m.player.view?.ready(at: m.player.now) == true)
                 await key("f", 3); let th = m.theatre; await key("\u{1B}", 53); check("F shows only the picture, esc brings the editor back", th && !m.theatre)

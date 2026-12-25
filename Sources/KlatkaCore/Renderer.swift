@@ -429,7 +429,7 @@ public final class Renderer: @unchecked Sendable {
         let l = p.look
         func v(_ a: [Double]) -> SIMD4<Float> { .init(Float(a[0]), Float(a[1]), Float(a[2]), 0) }
         let inFade = min(1, t / 0.8), outFade = min(1, max(0, (p.duration - t) / 1.8))
-        let frame = (t * p.fps).rounded()
+        let frame = (t * (p.fps > 40 ? p.fps / 2 : p.fps)).rounded() // the grain keeps its pace when there are more frames
         var u = GradeU(a: .init(Float(l.exposure), Float(l.contrast), Float(l.saturation), Float(l.fade)), sh: v(l.shadows), hi: v(l.highlights),
                        fx: .init(Float(l.vignette), Float(l.grain), Float(l.halation), Float(frame.truncatingRemainder(dividingBy: 97)) * 0.137),
                        size: .init(Float(W), Float(H), Float(inFade * outFade), Float(max(1, Double(W) / 2200))))

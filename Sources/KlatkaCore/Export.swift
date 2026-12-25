@@ -4,17 +4,22 @@ import Metal
 import VideoToolbox
 
 public enum Exporter {
+    /// Offered in the app: the shorter side of the picture, and frames per second.
+    public static let heights = [480, 720, 1080, 1440, 2160], rates = [24.0, 25, 30, 50, 60]
+    private static func megabits(_ p: Project) -> Double { Double(p.width * p.height) / 8_294_400 * (p.fps > 40 ? 85 : 58) }
+    /// How big the file will be, more or less.
+    public static func bytes(_ p: Project) -> Int { Int((megabits(p) + 0.32) * 1_000_000 / 8 * p.duration) }
+
     /// Renders a project to a 10-bit HEVC file.
     public static func run(_ p: Project, to url: URL, from: Double = 0, to end: Double? = nil, progress: @escaping (Double) -> Void, cancelled: @escaping () -> Bool = { false }) throws {
         let r = try Renderer(project: p, final: true)
         try? FileManager.default.removeItem(at: url)
         let w = try AVAssetWriter(outputURL: url, fileType: url.pathExtension.lowercased() == "mov" ? .mov : .mp4)
         let W = p.width, H = p.height
-        let mbps = Double(W * H) / 8_294_400 * (p.fps > 40 ? 85 : 58)
         let v = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: W, AVVideoHeightKey: H,
             AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: Int(mbps * 1_000_000), AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String, AVVideoExpectedSourceFrameRateKey: Int(p.fps.rounded()), AVVideoMaxKeyFrameIntervalDurationKey: 2],
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: Int(megabits(p) * 1_000_000), AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String, AVVideoExpectedSourceFrameRateKey: Int(p.fps.rounded()), AVVideoMaxKeyFrameIntervalDurationKey: 2],
         ])
         v.expectsMediaDataInRealTime = false
         let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: v, sourcePixelBufferAttributes: [

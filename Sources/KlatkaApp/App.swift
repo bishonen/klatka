@@ -19,7 +19,7 @@ import SwiftUI
                 Button("Save a Copy…") { model.save() }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(model.project == nil)
                 Divider()
                 Button("Music…") { model.browse = model.mode != .material && model.project?.material != nil ? .film : .next }.keyboardShortcut("m", modifiers: [.command, .shift])
-                Button("Export in 4K…") { model.export(2160) }.keyboardShortcut("e").disabled(model.project == nil)
+                Button("Export…") { model.player.pause(); model.browse = nil; model.choosingExport = true }.keyboardShortcut("e").disabled(model.project == nil)
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.undoLast() }.keyboardShortcut("z")
@@ -64,6 +64,7 @@ struct Root: View {
             if let b = model.busy { Working(text: b.0, value: b.1, cancel: model.seeing ? { model.thatsEnough() } : nil, label: "Cut with what you have so far") }
             if let x = model.exporting { Working(text: x < 0.25 ? "Getting the originals" : "Rendering your film", value: x, cancel: model.cancelExport) }
         }
+        .overlay { if model.choosingExport, let p = model.project { ExportView(model: model, film: p) } }
         .overlay { if model.help { Shortcuts { model.help = false } } }
         .overlay { if model.settling { SetupView(model: model) } }
         .overlay { if model.browse != nil { MusicBrowser(model: model, listener: model.listener) } }
@@ -78,7 +79,7 @@ struct Root: View {
                 if model.project != nil {
                     Button { model.help = true } label: { Label("Keys and gestures", systemImage: "keyboard") }.help("Keys and gestures (?)")
                     Button { model.another() } label: { Label("Another version", systemImage: "dice") }.help("Cut the same material again, differently. Locked shots stay.")
-                    Menu { Button("4K (HEVC 10-bit)") { model.export(2160) }; Button("1440p") { model.export(1440) }; Button("1080p") { model.export(1080) } } label: { Label("Export", systemImage: "square.and.arrow.up") }
+                    Button { model.player.pause(); model.choosingExport = true } label: { Label("Export", systemImage: "square.and.arrow.up") }.help("Export (⌘E)")
                 }
             }
         }
@@ -102,6 +103,7 @@ struct Root: View {
     /// Nil when the key has done something.
     static func handle(_ e: NSEvent, _ m: Model) -> NSEvent? {
         if m.settling { return e }
+        if m.choosingExport { if e.keyCode == 53 { m.choosingExport = false; return nil }; return e }
         if m.browse != nil {
             if e.keyCode == 53 { m.browse = nil; return nil }
             if e.keyCode == 49, !(NSApp.keyWindow?.firstResponder is NSTextView), let u = m.listener.url { m.listener.toggle(u); return nil }
