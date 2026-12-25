@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Klatka: start here</title>
+<style>
+:root { color-scheme: light dark; --bg: #f7f5f1; --text: #22201d; --dim: #6a655d; --line: #ddd8cf; --well: #ebe7df; --accent: #a35a00; }
+@media (prefers-color-scheme: dark) { :root { --bg: #161616; --text: #ebe9e5; --dim: #a19d96; --line: #353330; --well: #242322; --accent: #ffa938; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 -apple-system, system-ui, sans-serif; }
+main { max-width: 41rem; margin: 0 auto; padding: 4.5rem 1.5rem 6rem; }
+h1, h2 { font-family: ui-serif, "New York", Georgia, serif; line-height: 1.2; text-wrap: balance; }
+h1 { font-size: 3.2rem; margin: 0 0 .8rem; }
+h2 { font-size: 1.55rem; margin: 3rem 0 .7rem; }
+p, ul, ol { margin: 0 0 1rem; }
+.lead { font-size: 1.2rem; line-height: 1.5; }
+ol, ul { padding-left: 1.4rem; }
+li { margin-bottom: .55rem; }
+li::marker { color: var(--accent); font-weight: 600; }
+code { font: .88em/1.5 ui-monospace, "SF Mono", Menlo, monospace; background: var(--well); padding: .12em .38em; border-radius: 5px; overflow-wrap: anywhere; }
+pre { background: var(--well); border-radius: 8px; padding: .9rem 1.1rem; margin: 0 0 1rem; overflow-x: auto; }
+pre code { background: none; padding: 0; overflow-wrap: normal; }
+.dim, footer { color: var(--dim); }
+footer { border-top: 1px solid var(--line); margin-top: 3.5rem; padding-top: 1.4rem; font-size: .87rem; line-height: 1.55; }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+<h1>Klatka</h1>
+<p class="lead">Klatka makes films out of the photos and videos on your NAS. It picks the good shots, cuts them to a song and adds titles, maps and transitions. Keep the result as it is, or change any cut.</p>
+
+<h2>What you need</h2>
+<ul>
+<li>A Mac with an Apple chip (M1 or newer) and macOS 26.</li>
+<li>Your photos on a UGREEN NAS, or in any folder your Mac can open.</li>
+<li>About 10 GB of free disk space, better 40. Klatka keeps small copies of what it uses, so it doesn't have to ask the NAS every time.</li>
+</ul>
+
+<h2>Let Claude do it</h2>
+<p>Everything below is also written down for Claude, in the file <code>CLAUDE.md</code> next to this page. If you have Claude Code, open the Terminal and enter this:</p>
+<pre><code>cd "/Volumes/Klatka" &amp;&amp; claude "Help me set up Klatka"</code></pre>
+<p>If you use Claude in the browser or its app, attach <code>CLAUDE.md</code> to a chat and write the same sentence. To do it by hand, carry on here.</p>
+
+<h2>1. Install</h2>
+<ol>
+<li>Drag Klatka onto the Applications folder.</li>
+<li>Open it. macOS says it can't check the app, because it was built by a friend and isn't registered with Apple. Click Done.</li>
+<li>Open System Settings, Privacy &amp; Security, and scroll down to Security. Click Open Anyway and confirm. This is needed once.</li>
+</ol>
+
+<h2>2. Prepare the NAS</h2>
+<p>Klatka reads the NAS over SSH. Open UGOS in the browser as an administrator:</p>
+<ol>
+<li>Go to Control Panel, Terminal and switch on the SSH service. Remember the port, usually 22. If UGOS offers to switch SSH off again after a while, choose never.</li>
+<li>Make sure the personal folder is switched on for your user. You'll find that in the user management.</li>
+</ol>
+<p>SSH is only needed at home. Don't open its port to the internet in your router.</p>
+<p class="dim">You'd rather not use SSH? Connect the photo folder in the Finder (⌘K, then something like <code>smb://192.168.1.20</code>) and choose “In a folder” in the next step. That works too, only slower.</p>
+
+<h2>3. Set up Klatka</h2>
+<ol>
+<li>Open Klatka and choose “On a NAS”. Enter the address, the port and your user name, then click Check. If macOS asks whether Klatka may find devices in your network, allow it.</li>
+<li>The first time, Klatka shows you a command. Copy it into the Terminal. It asks for your NAS password and leaves a key on the NAS, so this Mac can log in from now on. Then click Check again.</li>
+<li>Klatka lists the folders that contain pictures. Choose yours and click Continue.</li>
+<li>Klatka loads about 1.4 GB of models and twelve songs, and reads the dates and places of your photos. This happens once.</li>
+</ol>
+
+<h2>4. Your first film</h2>
+<ol>
+<li>On the left, Klatka shows the trips and occasions it found. Click one, or choose dates and folders yourself.</li>
+<li>Pick a song on the right. “Choose music” opens about a thousand free ones, and you can listen before you decide. Your own songs work too: drop them on the window.</li>
+<li>Click Make the film. The first time, Klatka has to look at every picture from those days, which can take several minutes. It remembers what it saw.</li>
+</ol>
+<p>Not what you had in mind? “Another version” cuts the same pictures differently. “Surprise me” also changes the song, the opening and the ending. Press <code>?</code> to see all keys, and ⌘E to export.</p>
+
+<h2>Your photos</h2>
+<p>Klatka can't change, move or delete anything in your photo folder. On the NAS it works inside a locked view of the folder and refuses to start without it. In a folder on your Mac, macOS blocks its helper programs from writing there.</p>
+<p>No picture leaves your home network. Klatka only downloads: the models from Hugging Face and GitHub, a list of towns from GeoNames, and songs from the musicians' pages and the Internet Archive.</p>
+
+<h2>Music</h2>
+<p>You may use the free songs if you name the musician. When you share a film, click “Copy credit” next to the song and paste the line below your video.</p>
+
+<h2>If something doesn't work</h2>
+<p>Choose Photos and NAS… in the Klatka menu and click Check. Klatka tells you what is missing and what to do. This command checks the rest as well:</p>
+<pre><code>/Applications/Klatka.app/Contents/Helpers/klatka doctor</code></pre>
+
+<h2>Removing it</h2>
+<p>Delete Klatka from Applications, then these two folders. The first one contains your film projects and songs.</p>
+<pre><code>~/Library/Application Support/Klatka
+~/Library/Caches/Klatka</code></pre>
+<p>On the NAS there is only this Mac's key, one line in <code>~/.ssh/authorized_keys</code>.</p>
+
+<footer>
+<p>Klatka uses ffmpeg (LGPL 2.1 or later; source and build options are in Klatka.app under Contents/Resources/Licences) and ExifTool by Phil Harvey (Artistic License or GPL). It downloads SigLIP 2 (Apache 2.0), Depth Anything V2 Small (Apache 2.0), BiRefNet (MIT) and LaMa (Apache 2.0). Klatka itself is open source under the MIT licence. Maps: Natural Earth, public domain. Towns: GeoNames, CC BY 4.0.</p>
+</footer>
+</main>
+</body>
+</html>
