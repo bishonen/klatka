@@ -123,6 +123,11 @@ extension Director {
                 }
             }
             p.titles[k].right = cover[0] > 0.02 && cover[1] < cover[0] * 0.5
+            // an upright picture makes room for the name
+            for i in p.shots.indices where p.shots[i].layout == .whole && p.shots[i].start < t.end - 0.3 && p.shots[i].end > t.start + 0.2 && Self.upright(p.shots[i].item, p.aspect) {
+                if p.shots[i].start <= t.start + 0.2 { p.titles[k].right = false }
+                p.shots[i].stand?.side = p.titles[k].right ? -1 : 1
+            }
         }
     }
 

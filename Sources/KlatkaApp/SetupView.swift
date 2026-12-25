@@ -61,7 +61,7 @@ import SwiftUI
     func go() {
         var c = wanted
         do { try c.save() } catch { findings = [.init(ok: false, what: "Saving the settings", help: "\(error.localizedDescription)")]; return }
-        config = c; NASPool.shared.forget(); withAnimation { getting = true }
+        config = c; NASPool.forget(); withAnimation { getting = true }
         getModels(); getSongs(); read()
     }
     func getModels() {

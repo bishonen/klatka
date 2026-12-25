@@ -260,6 +260,7 @@ struct FilmPanel: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Picker("Opening", selection: $model.brief.opening) { ForEach(Opening.allCases) { Text($0.title).tag($0) } }
                         EndingPicker(brief: $model.brief)
+                        Picker(p.aspect > 1 ? "Upright pictures" : "Wide pictures", selection: $model.brief.upright) { ForEach(Upright.allCases) { Text($0.title).tag($0) } }
                         Dial("Pace", $model.brief.pace, 0...1).help("Calm to hectic; in the middle it follows the music")
                         Dial("Effects", $model.brief.flair, 0...1).help("Restrained to spectacular: how often panels, prints, gallery flights, maps, cut-outs and time tricks appear")
                         Toggle("Close with the time in numbers", isOn: $model.brief.numbers).toggleStyle(.checkbox)
@@ -414,13 +415,26 @@ struct ShotPanel: View {
                     }
                 }
             }
-            if [.full, .quad, .prints, .gallery].contains(s.layout), i < p.shots.count - 1 {
+            let odd = Director.odd(s.cells[s.hero].item, p.aspect), ways: [ShotLayout] = odd ? (Director.upright(s.cells[s.hero].item, p.aspect) ? [.full, .whole, .duo, .trio, .quad] : [.full, .whole, .quad]) : [.full, .quad, .prints, .gallery]
+            if ways.contains(s.layout) || [.prints, .gallery].contains(s.layout), i < p.shots.count - 1 {
                 Row("Shown as") {
-                    HStack(spacing: 5) { ForEach([ShotLayout.full, .quad, .prints, .gallery], id: \.self) { l in
+                    HStack(spacing: 5) { ForEach(ways, id: \.self) { l in
                         let on = s.layout == l
                         Button { model.reshape(i, l) } label: { Image(systemName: l.icon).font(.system(size: 14, weight: .medium)).foregroundStyle(on ? .black : Ink.text).frame(maxWidth: .infinity).frame(height: 32).background(on ? Ink.amber : Ink.well).clipShape(.rect(cornerRadius: 5)).contentShape(.rect) }
-                            .buttonStyle(.plain).help(l.title + (l == .full ? "" : ", with other pictures of this chapter")).accessibilityLabel(l.title)
+                            .buttonStyle(.plain).help(l == .full && odd ? "Fills the frame, cropped" : l.title + (s.single && [.full, .whole].contains(l) ? "" : ", with other pictures of this chapter")).accessibilityLabel(l == .full && odd ? "Fills the frame" : l.title)
                     } }
+                }
+            }
+            if s.layout == .whole {
+                let st = s.stand ?? Stand()
+                Row("Where it stands") {
+                    Picker("", selection: Binding(get: { st.side < -0.2 ? -1 : st.side > 0.2 ? 1 : 0 }, set: { v in set { $0.stand = Stand(side: v, move: st.move, open: st.open) } })) { Text("Left").tag(-1.0); Text("Middle").tag(0.0); Text("Right").tag(1.0) }.pickerStyle(.segmented).labelsHidden()
+                }
+                Row("Movement") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("", selection: Binding(get: { st.move }, set: { model.stand(i, .whole, Stand(side: st.side, move: $0, open: 0)) })) { ForEach(Stand.Move.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+                        Dial("Width", slide({ $0.stand?.open ?? 0 }, { s, v in s.stand?.open = v }), 0...0.9, mark: model.mark).help("How much of the frame it fills. Wider means more is cut off above and below.")
+                    }
                 }
             }
             if s.layout == .map, s.route != nil {
@@ -458,7 +472,7 @@ struct ShotPanel: View {
                 }
                 }
                 Row("Original sound") { VStack(alignment: .leading, spacing: 8) { Slider(value: slide({ $0.sound }, { $0.sound = $1 }), in: 0...1) { if $0 { model.mark() } }.controlSize(.mini); Toggle("Hold the picture steady", isOn: Binding(get: { c.steady }, set: { v in set { for k in $0.cells.indices { $0.cells[k].steady = v } } })).toggleStyle(.checkbox) } }
-            } else {
+            } else if s.layout != .whole {
                 Row("Camera move") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 4) { ForEach([("plus.magnifyingglass", "Closer"), ("minus.magnifyingglass", "Away"), ("arrow.left", "Left"), ("arrow.right", "Right"), ("pause", "Still")], id: \.1) { ic, n in Button { move(n) } label: { Image(systemName: ic).font(.system(size: 13)).frame(maxWidth: .infinity).frame(height: 30).background(Ink.well).clipShape(.rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).help(n).accessibilityLabel(n) } }
@@ -471,7 +485,7 @@ struct ShotPanel: View {
                     }
                 }
             }
-            if [.full, .duo, .trio].contains(s.layout) {
+            if [.full, .duo, .trio, .whole].contains(s.layout) {
                 Row("Picture") {
                     VStack(spacing: 6) {
                         Dial("Zoom", slide({ $0.cells[0].from.zoom }, { s, v in for k in s.cells.indices { let d = s.cells[k].to.zoom / s.cells[k].from.zoom; s.cells[k].from.zoom = v; s.cells[k].to.zoom = v * d } }), 1...2.5, mark: model.mark)

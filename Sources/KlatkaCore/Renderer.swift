@@ -41,7 +41,7 @@ public final class Renderer: @unchecked Sendable {
             pipes[(blend ? "shade" : f) + "\(fmt.rawValue)"] = try d.makeRenderPipelineState(descriptor: p)
         }
         try pipe("solid", Self.working, blend: true)
-        for f in ["photo", "layered", "people", "video", "solid", "copy", "transition", "titles", "window", "wall", "space", "bright", "blur"] { try pipe(f, Self.working) }
+        for f in ["photo", "layered", "people", "video", "solid", "copy", "transition", "titles", "window", "wall", "space", "bright", "blur", "ambient"] { try pipe(f, Self.working) }
         for f: MTLPixelFormat in [.bgr10a2Unorm, .bgra8Unorm] { try pipe("finish", f) }
     }
 
@@ -60,7 +60,7 @@ public final class Renderer: @unchecked Sendable {
             let s = project.shots[k]
             if s.layout == .map { if !WorldMap.ready(s, aspect: project.aspect, store: store) { return false }; continue }
             if s.layout.spatial, store.wall(s, aspect: project.aspect, wait: false) == nil { return false }
-            for (j, c) in s.cells.enumerated() where s.layout == .full || t - s.start >= c.delay {
+            for (j, c) in s.cells.enumerated() where s.single || t - s.start >= c.delay {
                 if c.item.kind == .photo { if fallback(c.item) == nil { return false } } else if store.clip(s, j, wait: false) == nil { return false }
             }
         }
@@ -111,7 +111,7 @@ public final class Renderer: @unchecked Sendable {
     /// Which rectangles the cells of a layout occupy.
     public static func rects(_ l: Layout, _ n: Int, cells: [Cell]) -> [Box] {
         switch l {
-        case .full, .wall, .letters, .prints, .gallery, .rewind, .map: return [Box(x: 0, y: 0, w: 1, h: 1)]
+        case .full, .whole, .wall, .letters, .prints, .gallery, .rewind, .map: return [Box(x: 0, y: 0, w: 1, h: 1)]
         case .quad: return [Box(x: 0, y: 0, w: 0.5, h: 0.5), Box(x: 0.5, y: 0, w: 0.5, h: 0.5), Box(x: 0, y: 0.5, w: 0.5, h: 0.5), Box(x: 0.5, y: 0.5, w: 0.5, h: 0.5)]
         case .duo:
             // give the wider picture more room
@@ -127,6 +127,37 @@ public final class Renderer: @unchecked Sendable {
         return (min(1 - w / 2 - e, max(w / 2 + e, f.cx)), min(1 - h / 2 - e, max(h / 2 + e, f.cy)), w, h)
     }
 
+    /// Where a picture that is shown whole stands at one moment: the uncropped picture, or on its way from or to filling the frame.
+    public static func window(_ s: Shot, at t: Double, aspect A: Double) -> Box {
+        let a = s.cells[0].item.aspect, st = s.stand ?? Stand(), take = min(1.5, s.duration * 0.5)
+        var open = st.open      // 0 whole, 1 the frame is filled
+        if st.move != .still { let x = min(1, max(0, (t - (s.mark > 0 ? s.mark - take : (s.duration - take) / 2)) / take)), e = x * x * x * (x * (x * 6 - 15) + 10); open += (1 - open) * (st.move == .into ? e : 1 - e) }
+        let w = exp(log(min(1, a / A)) * (1 - open)), h = exp(log(min(1, A / a)) * (1 - open))
+        return Box(x: 0.5 + st.side * (1 - w) / 2 * 0.62 - w / 2, y: 0.5 - h / 2, w: w, h: h)
+    }
+
+    /// The light around it: the same picture, far out of focus.
+    private func ambient(_ cb: MTLCommandBuffer, _ s: Shot, at t: Double, window b: Box, into out: MTLTexture) {
+        // always the same size, or the preview would be softer than the film
+        let w = out.width > out.height ? 256 : 144, h = max(16, w * out.height / out.width)
+        var one = s; one.layout = .full; one.pulses = []; one.pop = nil; one.cells = [s.cells[0]]
+        // the middle of the picture, slowly coming closer
+        one.cells[0].parallax = 0; one.cells[0].path = nil; one.cells[0].from = Framing(cx: 0.5, cy: 0.5, zoom: 1.12); one.cells[0].to = Framing(cx: 0.5, cy: 0.5, zoom: 1.3)
+        let small = temp(w, h), other = temp(w, h)
+        draw(cb, shot: one, at: t, into: small, matte: false, under: false)
+        for r in [0.7, 1.1] {
+            var u = SIMD4<Float>(Float(r / Double(w)), 0, 0, 0)
+            pass(cb, other, "blur") { e in e.setFragmentTexture(small, index: 0); e.setFragmentBytes(&u, length: 16, index: 0) }
+            u = .init(0, Float(r / Double(h)), 0, 0)
+            pass(cb, small, "blur") { e in e.setFragmentTexture(other, index: 0); e.setFragmentBytes(&u, length: 16, index: 0) }
+        }
+        pass(cb, out, "ambient") { e in
+            var u = AmbientU(window: .init(Float(b.x), Float(b.y), Float(b.x + b.w), Float(b.y + b.h)), a: .init(Float(Double(out.width) / Double(out.height)), 0.72, 0, 0))
+            e.setFragmentTexture(small, index: 0); e.setFragmentBytes(&u, length: MemoryLayout<AmbientU>.stride, index: 0)
+        }
+    }
+    private struct AmbientU { var window, a: SIMD4<Float> }
+
     /// `only` draws a single cell into a part of the target (the letters of an opening title).
     func draw(_ cb: MTLCommandBuffer, shot s: Shot, at t: Double, into out: MTLTexture, matte: Bool, under: Bool, only: (cell: Int, at: Box)? = nil) {
         let u = t / s.duration, W = Double(out.width), H = Double(out.height)
@@ -134,20 +165,28 @@ public final class Renderer: @unchecked Sendable {
         var kick = 0.0
         for p in s.pulses where t >= p.time { kick += p.strength * exp(-(t - p.time) * 7) }
         var first = !under
-        if first, s.layout != .full, only == nil { pass(cb, out, "solid") { e in var c = SIMD4<Float>(0, 0, 0, 0.5); e.setFragmentBytes(&c, length: 16, index: 0) }; first = false }
+        let stand = s.layout == .whole && only == nil ? Self.window(s, at: t, aspect: W / H) : nil
+        if let stand { ambient(cb, s, at: t, window: stand, into: out); first = false }
+        if first, !s.single, only == nil { pass(cb, out, "solid") { e in var c = SIMD4<Float>(0, 0, 0, 0.5); e.setFragmentBytes(&c, length: 16, index: 0) }; first = false }
         // four panels: near the end the camera goes into one of them
         let into = s.layout == .quad && s.mark > 0 ? TitlePainter.sway((t - Self.mark(s)) / Self.quadDive) : 0
         if s.layout == .quad, under, let a = s.cells.map(\.delay).min(), t > a { pass(cb, out, "shade", load: true) { e in var c = SIMD4<Float>(0, 0, 0, Float(0.62 * min(1, (t - a) / 0.5))); e.setFragmentBytes(&c, length: 16, index: 0) } }
         for (i, c) in s.cells.enumerated() where i < rects.count && (only == nil || only!.cell == i) {
             if into >= 1, i != s.dive { continue }
             let tc = t - c.delay
-            if s.layout != .full, tc < 0 { continue }
-            let r = rects[i], A = r.w * W / (r.h * H)
+            if !s.single, tc < 0 { continue }
+            let r = stand ?? rects[i], A = r.w * W / (r.h * H)
             let settle = s.ease == .settle || s.layout == .duo || s.layout == .trio || s.layout == .letters || s.layout == .quad
             var f = Framing.lerp(c.from, c.to, u)
             if settle { f.zoom *= 1 + 0.07 * exp(-max(0, tc) * 7) }
             f.zoom *= 1 + 0.022 * kick
+            if c.item.kind == .video, let p = c.aim(c.sourceTime(t, s.duration)) { f.cx += p.0 - c.from.cx; f.cy += p.1 - c.from.cy }
             var vp: MTLViewport?, sc: MTLScissorRect?
+            if let stand {
+                vp = .init(originX: stand.x * W, originY: stand.y * H, width: stand.w * W, height: stand.h * H, znear: 0, zfar: 1)
+                let x0 = max(0, (stand.x * W).rounded()), y0 = max(0, (stand.y * H).rounded()), x1 = min(W, ((stand.x + stand.w) * W).rounded()), y1 = min(H, ((stand.y + stand.h) * H).rounded())
+                sc = .init(x: Int(x0), y: Int(y0), width: max(1, Int(x1 - x0)), height: max(1, Int(y1 - y0)))
+            }
             if let only {
                 // the part of the target this cell covers; the letters themselves cut it out later
                 let x0 = only.at.x * W, y0 = only.at.y * H, x1 = x0 + only.at.w * W, y1 = y0 + only.at.h * H

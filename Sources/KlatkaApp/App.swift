@@ -29,6 +29,7 @@ import SwiftUI
                 Button("Material") { model.mode = .material }.keyboardShortcut("1")
                 Button("Storyboard") { model.mode = .board }.keyboardShortcut("2").disabled(model.project == nil)
                 Button("Film") { model.mode = .film }.keyboardShortcut("3").disabled(model.project == nil)
+                Button("Library") { model.player.pause(); model.exploring = model.exploring == nil ? .files : nil }.keyboardShortcut("4").disabled(model.settling)
                 Divider()
                 Button("Zoom In") { model.zoom = min(260, model.zoom * 1.4) }.keyboardShortcut("+")
                 Button("Zoom Out") { model.zoom = max(4, model.zoom / 1.4) }.keyboardShortcut("-")
@@ -66,6 +67,7 @@ struct Root: View {
         }
         .overlay { if model.choosingExport, let p = model.project { ExportView(model: model, film: p) } }
         .overlay { if model.help { Shortcuts { model.help = false } } }
+        .overlay { if model.exploring != nil { Explorer(model: model) } }
         .overlay { if model.settling { SetupView(model: model) } }
         .overlay { if model.browse != nil { MusicBrowser(model: model, listener: model.listener) } }
         .foregroundStyle(Ink.text).tint(Ink.amber)
@@ -76,6 +78,7 @@ struct Root: View {
                     .pickerStyle(.segmented).frame(width: 290).disabled(model.project == nil)
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                Button { model.player.pause(); model.exploring = .files } label: { Label("Library", systemImage: "tray.full") }.help("Library: folders, files, films and storage (⌘4)").disabled(model.settling)
                 if model.project != nil {
                     Button { model.help = true } label: { Label("Keys and gestures", systemImage: "keyboard") }.help("Keys and gestures (?)")
                     Button { model.another() } label: { Label("Another version", systemImage: "dice") }.help("Cut the same material again, differently. Locked shots stay.")
@@ -84,6 +87,7 @@ struct Root: View {
             }
         }
         .alert("That didn't work", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("OK") {} } message: { Text(model.error ?? "") }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.cameBack() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in Keys.shared.install(model) }
         .onAppear { Snapshot.arm(model); Snapshot.exercise(model) }
     }
@@ -103,6 +107,7 @@ struct Root: View {
     /// Nil when the key has done something.
     static func handle(_ e: NSEvent, _ m: Model) -> NSEvent? {
         if m.settling { return e }
+        if m.exploring != nil { if e.keyCode == 53 { m.exploring = nil; return nil }; return e }
         if m.choosingExport { if e.keyCode == 53 { m.choosingExport = false; return nil }; return e }
         if m.browse != nil {
             if e.keyCode == 53 { m.browse = nil; return nil }
@@ -177,7 +182,8 @@ struct MaterialView: View {
                 Grid(model: model)
                 HStack(spacing: 12) {
                     Text(model.indexing ?? model.status)
-                    if model.indexing == nil { Button("Look for new files \(model.place)") { model.lookForNew() }.buttonStyle(.plain).foregroundStyle(Ink.amber) } else { ProgressView().controlSize(.mini) }
+                    if model.indexing == nil { Button("Look for new files") { model.lookForNew() }.buttonStyle(.plain).foregroundStyle(Ink.amber) } else { ProgressView().controlSize(.mini) }
+                    if let s = model.seeingNow { Text("Looking at \(s.0.formatted()) of \(s.1.formatted())").monospacedDigit(); Button("Stop") { model.stopSeeing() }.buttonStyle(.plain).foregroundStyle(Ink.amber) }
                     Spacer(); Text("Click to make sure a picture is used, ⌥-click to keep it out") }.font(.system(size: 11)).foregroundStyle(Ink.dim).padding(.horizontal, 16).frame(height: 28)
             }
             BriefPanel(model: model).frame(width: 300).background(Ink.panel)
@@ -190,12 +196,13 @@ struct Sources: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                PlaceMenu(model: model)
                 if !model.films.isEmpty { FilmList(model: model) }
                 VStack(alignment: .leading, spacing: 8) {
                     Text("When").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.dim)
                     HStack { DatePicker("", selection: $model.from, displayedComponents: .date).labelsHidden(); Text("to").foregroundStyle(Ink.dim); DatePicker("", selection: $model.to, displayedComponents: .date).labelsHidden() }
                         .environment(\.timeZone, TimeZone(identifier: "UTC")!)
-                    HStack(spacing: 14) { Toggle("Photos", isOn: $model.photos); Toggle("Videos", isOn: $model.videos) }.toggleStyle(.checkbox).font(.system(size: 12))
+                    HStack(spacing: 14) { Toggle("Photos", isOn: $model.photos); Toggle("Videos", isOn: $model.videos); if !model.chats.isEmpty { Toggle("WhatsApp", isOn: $model.fromChats) } }.toggleStyle(.checkbox).font(.system(size: 12))
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Found in your library").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.dim)
@@ -274,6 +281,7 @@ struct BriefPanel: View {
                     Row("Ending") { EndingPicker(brief: $model.brief).labelsHidden() }
                     Row("Lettering") { DesignPicker(now: model.brief.design) { model.brief.design = $0 } }
                     Row("Shape") { Picker("", selection: $model.format) { ForEach(["16:9", "9:16", "1:1", "4:5"], id: \.self) { Text($0) } }.pickerStyle(.segmented).labelsHidden() }
+                    Row(["9:16", "4:5"].contains(model.format) ? "Wide pictures" : "Upright pictures") { Picker("", selection: $model.brief.upright) { ForEach(Upright.allCases) { Text($0.title).tag($0) } }.labelsHidden() }.help("In different ways: whole on their own blurred light, side by side, or filling the frame if nobody is cut off")
                     Row("Film stock") { Picker("", selection: $model.brief.look) { ForEach(GradeLook.presets) { Text($0.name).tag($0.name) } }.labelsHidden() }
                     Row("Titles in") { Picker("", selection: $model.brief.language) { ForEach(FilmLanguage.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden() }
                     VStack(alignment: .leading, spacing: 6) {

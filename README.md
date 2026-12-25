@@ -16,6 +16,7 @@ It runs entirely on your Mac. No picture is uploaded, and there is no account or
 - **Picks the shots.** Screenshots, blurry pictures and near duplicates stay out, and so does anything too private to show around. You can always add a picture or lock it.
 - **Listens to the song.** Cuts fall on beats, chapters begin where the music changes, and the biggest moment waits for the drop.
 - **Works with depth.** Photos get a slow camera move with real layers. Titles can stand behind people, and somebody can step out of the picture.
+- **Knows what to do with upright videos.** In a wide film they aren't just cropped. Some stand whole in front of their own blurred light, some pull back or go in on a face, two or three stand side by side, and a crop follows whoever moves. They fill the frame only if nobody gets cut off.
 - **Keeps good sound.** Laughter and singing from your videos stay in the film, and the music makes room for them.
 
 ![Twelve moments from the same film](docs/film.jpg)
@@ -25,6 +26,10 @@ You can edit everything on a timeline or a storyboard: trim, swap, reorder, slow
 About a thousand free songs are built in as a list, by Scott Buckley, Kevin MacLeod and artists on the Internet Archive. You can listen before you choose, and your own files work too.
 
 ![Choosing a song](docs/music.jpg)
+
+Several folders are no problem: each keeps its own catalogue, and you switch between them in a menu. New photos are found when Klatka opens. Only folders that changed since the last time are listed, so with 100,000 files on a NAS that takes under a second. The library (⌘4) shows what is in a folder, what Klatka sees in a picture, which films use it and how much space everything takes. Whatever you delete there is a copy on your Mac, never a photo.
+
+![The library with one video chosen](docs/library.jpg)
 
 ## What you need
 
@@ -58,7 +63,7 @@ If you used the app when it was still called Kadr, its folders keep their old na
 
 ## How a film is made
 
-1. **Index.** Names, dates and places are read from the file headers.
+1. **Index.** Names, dates and places are read from the file headers. Pictures from WhatsApp have no date inside, so it comes from their name.
 2. **Look.** Once per file: faces, smiles, sharpness and composition (Apple Vision), what the picture shows (SigLIP 2), laughter and voices (SoundAnalysis), movement of the camera and of the people.
 3. **Listen.** Beats, bars, sections, energy and the drop.
 4. **Direct.** Days become occasions, and occasions become chapters. Cut points are chosen on the beat. Then the pictures are cast into them so that energy matches the music, shot sizes alternate, the eye doesn't have to jump, and time runs forward. See [`Director.swift`](Sources/KlatkaCore/Director.swift) and [`Staging.swift`](Sources/KlatkaCore/Staging.swift).
@@ -72,14 +77,15 @@ Most joins are plain cuts. The rest follow from movement and mood. [`Pieces.swif
 
 The app contains a tool that does the same without a window: `Klatka.app/Contents/Helpers/klatka`.
 
-    klatka index
+    klatka places                                          # your folders; "klatka places use 2" opens the second
+    klatka index                                           # reads what is new
     klatka analyze --from 2026-05-01 --to 2026-05-31
     klatka make    --from 2026-05-01 --to 2026-05-31 --title "West Coast" --music song.mp3 --length 75 --out a.klatka
     klatka sheet   --project a.klatka --out sheet.jpg      # one frame per shot
     klatka render  --project a.klatka --out a.mp4 --height 720 --fps 30
     klatka doctor                                          # says what is missing
 
-`klatka help` lists the rest. Some options for `make`: `--opening letters|behind|simple`, `--design classic|modern|editorial|quiet`, `--ending rewind|prints`, `--flair 0…1`, `--size 1080x1920`, `--seed 3`.
+`klatka help` lists the rest. Some options for `make`: `--opening letters|behind|simple`, `--design classic|modern|editorial|quiet`, `--ending rewind|prints`, `--flair 0…1`, `--upright auto|whole|fill`, `--size 1080x1920`, `--seed 3`.
 
 ## Checks
 
@@ -90,6 +96,7 @@ These drive the real app with a copy of a film, and leave your films alone.
     $K --open a.klatka --mouse --exercise    # gestures on the timeline, keys
     $K --open a.klatka --again --exercise    # cutting the same film again
     $K --open a.klatka --tricks --exercise   # panels, prints, time, music browser
+    $K --open a.klatka --upright --exercise  # the ways an upright picture can be shown
 
 `./scripts/package.sh` builds a disk image to pass on, and stops if anything personal ended up in it.
 

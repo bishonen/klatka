@@ -102,7 +102,7 @@ struct FilmPreview: NSViewRepresentable {
                 model.title(id) { $0.y = min(0.85, max(0.15, $0.y + d.height)) }; return
             }
             guard let i = model.selected, model.project?.shots[i].layout != .letters else { return }
-            if !started { model.mark(); started = true }
+            if !started { model.mark(); started = true; let t = model.player.now; model.nudge { p in let s = p.shots[i]; for k in s.cells.indices { p.shots[i].cells[k].hold(at: t - s.start, of: s.duration) } } }
             model.nudge { p in for k in p.shots[i].cells.indices {
                 let c = p.shots[i].cells[k], z = c.from.zoom, a = c.item.aspect, w = min(1, p.aspect / a) / z, h = min(1, a / p.aspect) / z
                 // no further than the picture goes, or letting go would feel sticky

@@ -35,6 +35,8 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
     public var album: String { path.split(separator: "/").first.map(String.init) ?? "" }
     public var isRaw: Bool { ["nef", "arw", "dng", "cr2"].contains((path as NSString).pathExtension.lowercased()) }
     public var portrait: Bool { height > width }
+    /// Sent in a chat: smaller than the original, and often taken by somebody else.
+    public var fromChat: Bool { name.contains("-WA") && Importer.chat(name) != nil }
     public var aspect: Double { height > 0 ? Double(width) / Double(height) : 1.5 }
 }
 
@@ -139,9 +141,12 @@ public final class Catalog: @unchecked Sendable {
     private var db: OpaquePointer?
     private let lock = NSRecursiveLock()
     private var inherited = false
+    /// The file's name; it is also what tells the pictures of two folders apart.
+    public let name: String
+    var salt: String { NASConfig.salt(name) }
 
     public init(_ file: URL? = nil) throws {
-        let url = file ?? Catalog.support.appendingPathComponent(NASConfig.load().catalogue)
+        let url = file ?? Catalog.support.appendingPathComponent(NASConfig.load().catalogue); name = url.lastPathComponent
         guard sqlite3_open(url.path, &db) == SQLITE_OK else { throw KlatkaError("Cannot open the catalog") }
         // first of all: if any statement of a list is refused because of a lock, the rest of the list never runs
         sqlite3_busy_timeout(db, 20000)
@@ -151,6 +156,9 @@ public final class Catalog: @unchecked Sendable {
         CREATE INDEX IF NOT EXISTS media_date ON media(date);
         CREATE TABLE IF NOT EXISTS seen(id TEXT PRIMARY KEY, data BLOB, emb BLOB, model INTEGER);
         CREATE TABLE IF NOT EXISTS unreadable(path TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS dirs(path TEXT PRIMARY KEY, time INTEGER);
+        CREATE TABLE IF NOT EXISTS moved(old TEXT PRIMARY KEY, new TEXT);
+        CREATE TABLE IF NOT EXISTS out(id TEXT PRIMARY KEY);
         """)
         // the table of version 2, made with another model
         run("SELECT 1 FROM sqlite_master WHERE name='analysis'", []) { _ in self.inherited = true }
@@ -176,6 +184,7 @@ public final class Catalog: @unchecked Sendable {
             switch v {
             case let s as String: sqlite3_bind_text(st, k, s, -1, transient)
             case let d as Double: sqlite3_bind_double(st, k, d)
+            case let n as Int64: sqlite3_bind_int64(st, k, n)
             case let d as Data: _ = d.withUnsafeBytes { sqlite3_bind_blob(st, k, $0.baseAddress, Int32(d.count), transient) }
             default: sqlite3_bind_null(st, k)
             }
@@ -232,7 +241,63 @@ public final class Catalog: @unchecked Sendable {
     public func forget(_ paths: [String]) {
         guard !paths.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
-        exec("BEGIN"); for p in paths { run("DELETE FROM media WHERE path=?", [p]) }; exec("COMMIT")
+        exec("BEGIN"); for p in paths { run("DELETE FROM media WHERE path=?", [p]); run("DELETE FROM unreadable WHERE path=?", [p]) }; exec("COMMIT")
+    }
+    func items(at paths: [String]) -> [MediaItem] {
+        var out: [Data] = []
+        lock.lock(); defer { lock.unlock() }
+        for p in paths { run("SELECT data FROM media WHERE path=?", [p]) { if let d = Self.blob($0, 0) { out.append(d) } } }
+        return Self.parallelDecode(out)
+    }
+
+    // MARK: Folders, so that only what changed is read again
+
+    func folders() -> [String: Int64] {
+        var r: [String: Int64] = [:]
+        run("SELECT path,time FROM dirs", []) { r[String(cString: sqlite3_column_text($0, 0))] = sqlite3_column_int64($0, 1) }
+        return r
+    }
+    func setFolders(_ now: [String: Int64], gone: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        exec("BEGIN"); for g in gone { run("DELETE FROM dirs WHERE path=?", [g]) }; for (p, t) in now { run("INSERT OR REPLACE INTO dirs VALUES(?,?)", [p, t]) }; exec("COMMIT")
+    }
+    /// The same file in another folder: what was seen in it stays, and films can follow.
+    func move(_ l: [(old: String, new: String)]) {
+        guard !l.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        exec("BEGIN")
+        for (a, b) in l {
+            run("INSERT OR IGNORE INTO seen SELECT ?,data,emb,model FROM seen WHERE id=?", [b, a])
+            if inherited { run("INSERT OR IGNORE INTO analysis SELECT ?,data,emb FROM analysis WHERE id=?", [b, a]) }
+            run("INSERT OR IGNORE INTO out SELECT ? FROM out WHERE id=?", [b, a])
+            run("INSERT OR REPLACE INTO moved VALUES(?,?)", [a, b]); run("UPDATE moved SET new=? WHERE new=?", [b, a])
+        }
+        exec("COMMIT")
+    }
+    public func moved() -> [String: String] {
+        var r: [String: String] = [:]
+        run("SELECT old,new FROM moved", []) { r[String(cString: sqlite3_column_text($0, 0))] = String(cString: sqlite3_column_text($0, 1)) }
+        return r
+    }
+
+    // MARK: Pictures that never go into a film
+
+    public func out() -> Set<String> { var s = Set<String>(); run("SELECT id FROM out", []) { s.insert(String(cString: sqlite3_column_text($0, 0))) }; return s }
+    public func setOut(_ ids: [String], _ on: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        exec("BEGIN"); for i in ids { run(on ? "INSERT OR IGNORE INTO out VALUES(?)" : "DELETE FROM out WHERE id=?", [i]) }; exec("COMMIT")
+    }
+    /// They are looked at anew the next time they are needed.
+    public func unsee(_ ids: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        exec("BEGIN"); for i in ids { run("DELETE FROM seen WHERE id=?", [i]) }; exec("COMMIT")
+    }
+    public func seen(_ id: String) -> (Analysis, [Float])? {
+        var r: (Analysis, [Float])?
+        run("SELECT data,emb FROM seen WHERE id=? AND model=\(Sight.version)", [id]) { st in
+            if let d = Self.blob(st, 0), let a = try? JSONDecoder().decode(Analysis.self, from: d) { r = (a, Self.blob(st, 1)?.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } ?? []) }
+        }
+        return r
     }
     /// Files without a usable date or header: not asked about again.
     public func unreadable() -> Set<String> {
@@ -244,6 +309,12 @@ public final class Catalog: @unchecked Sendable {
         guard !paths.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         exec("BEGIN"); for p in paths { run("INSERT OR IGNORE INTO unreadable VALUES(?)", [p]) }; exec("COMMIT")
+    }
+
+    func readable(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        exec("BEGIN"); for p in paths { run("DELETE FROM unreadable WHERE path=?", [p]) }; exec("COMMIT")
     }
 
     /// What an older model has seen. Faces, colours and sounds are still right, only the numbers for its content have to be made again.
@@ -299,9 +370,9 @@ public enum Importer {
     /// Phones write UTC into their videos; the clock on the wall was most likely the one of this Mac.
     static let zone = TimeZone.current
 
-    nonisolated(unsafe) static var salt = NASConfig.load().salt
+    nonisolated(unsafe) public internal(set) static var salt = NASConfig.load().salt
 
-    public static func id(_ path: String) -> String {
+    public static func id(_ path: String, _ salt: String = Importer.salt) -> String {
         SHA256.hash(data: Data((salt + path).utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -325,6 +396,16 @@ public enum Importer {
         return wall(n)
     }
 
+    static let chatName = try! NSRegularExpression(pattern: #"^(?:IMG|VID)-(20\d\d)(\d\d)(\d\d)-WA(\d+)"#)
+    /// WhatsApp takes the time out of pictures and leaves only the day, in the name.
+    static func chat(_ path: String) -> (day: Double, n: Int)? {
+        let name = (path as NSString).lastPathComponent
+        guard name.contains("-WA"), let m = chatName.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) else { return nil }
+        let n = (1...4).compactMap { Int((name as NSString).substring(with: m.range(at: $0))) }
+        guard n.count == 4, (1...12).contains(n[1]), (1...31).contains(n[2]) else { return nil }
+        return (wall([n[0], n[1], n[2], 0, 0, 0]), n[3])
+    }
+
     static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init) }
 
     /// Tolerates a file that is still being written.
@@ -338,7 +419,7 @@ public enum Importer {
         return (try? JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
     }
 
-    public static func item(_ r: [String: Any], proxies: Set<String>) -> MediaItem? {
+    public static func item(_ r: [String: Any], proxies: Set<String>, salt: String = Importer.salt) -> MediaItem? {
         guard var path = r["SourceFile"] as? String else { return nil }
         if path.hasPrefix("./") { path.removeFirst(2) }
         let ext = (path as NSString).pathExtension.lowercased(), name = (path as NSString).lastPathComponent
@@ -355,16 +436,22 @@ public enum Importer {
         } else {
             date = parse(s("SubSecDateTimeOriginal")) ?? parse(s("DateTimeOriginal")) ?? fromName(name) ?? parse(s("CreateDate"))
         }
+        if date == nil, let c = chat(name) {
+            // the file was written when the message came, if nobody copied it later; otherwise the middle of the day, in the order of the numbers
+            let t = parse(s("FileModifyDate")).flatMap { $0 >= c.day && $0 < c.day + 86400 ? $0 : nil }
+            date = t ?? c.day + 43200 + Double(c.n % 2000) * 10
+        }
         guard let date else { return nil }
         var w = Int(num(r["ImageWidth"]) ?? 0), h = Int(num(r["ImageHeight"]) ?? 0)
         let ori = Int(num(r["Orientation"]) ?? 1), rot = Int(num(r["Rotation"]) ?? 0)
         if (5...8).contains(ori) || (video && (rot == 90 || rot == 270)) { swap(&w, &h) }
-        var m = MediaItem(id: id(path), path: path, kind: video ? .video : .photo, date: date, width: w, height: h)
+        var m = MediaItem(id: id(path, salt), path: path, kind: video ? .video : .photo, date: date, width: w, height: h)
         m.orientation = video ? rot : ori   // EXIF tag for stills, clockwise degrees for video
         m.duration = num(r["Duration"]) ?? 0
         m.fps = num(r["VideoFrameRate"]) ?? 0
         if let la = num(r["GPSLatitude"]), let lo = num(r["GPSLongitude"]), abs(la) + abs(lo) > 0.01 { m.lat = la; m.lon = lo }
         m.camera = s("Model") ?? (name.hasPrefix("DJI_") ? "DJI" : "")
+        if m.camera.isEmpty, chat(name) != nil { m.camera = "WhatsApp" }
         m.lens = s("LensModel") ?? ""
         let tf = Int(num(r["TransferCharacteristics"]) ?? 1)
         m.hdr = tf == 18 || tf == 16

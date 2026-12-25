@@ -77,8 +77,14 @@ do {
         print("imported", Importer.importFiles(args.filter { $0.hasSuffix(".json") }.map { URL(fileURLWithPath: $0) }, proxies: prox, into: cat), "→", cat.count())
     case "index":
         let t0 = Date()
-        let r = try Indexer.run(Catalog(), limit: opt("limit").flatMap { Int($0) }) { n, t in if n % 5000 < 250 || n == t { print("\(n)/\(t)  \(f(Double(n) / -t0.timeIntervalSinceNow, 0))/s") } }
-        print("\(r.total) files in the photo folder, \(r.added) added, \(r.gone) gone, \(r.unreadable) without a date or unreadable, \(f(-t0.timeIntervalSinceNow, 1)) s")
+        let r = try Indexer.run(Catalog(), limit: opt("limit").flatMap { Int($0) }, all: args.contains("--all")) { n, t in if n % 5000 < 250 || n == t { print("\(n)/\(t)  \(f(Double(n) / -t0.timeIntervalSinceNow, 0))/s") } }
+        print("\(r.total) photos and videos, \(r.added) added, \(r.moved) moved, \(r.gone) gone, \(r.unreadable) without a date or unreadable, \(r.listed) folders listed, \(f(-t0.timeIntervalSinceNow, 1)) s")
+        if r.missing > 0 { print("\(r.missing) files are missing at once. Is the disk there? Nothing was taken out of the catalogue.") }
+    case "places":
+        // klatka places [use NUMBER]
+        var c = NASConfig.load(); let l = c.places
+        if let i = args.firstIndex(of: "use"), i + 1 < args.count, let n = Int(args[i + 1]), l.indices.contains(n - 1) { c = c.at(l[n - 1]); try c.save(); print("now open: \(l[n - 1].title)") }
+        else { for (i, p) in l.enumerated() { let n = try Catalog(p.file).count(); print("\(i + 1)  \(p.title)  \(p.whereabouts)  \(n.media) photos and videos, \(n.analysed) looked at\(p.catalogue == c.here.catalogue ? "  (open)" : "")") } }
     case "analyze":
         let cat = try Catalog()
         var items = picked(cat)
@@ -102,6 +108,7 @@ do {
         if let d = opt("design").flatMap(TitleDesign.init) { b.design = d }
         if let e = opt("ending").flatMap(Ending.init) { b.ending = e }
         if let x = opt("flair").flatMap(Double.init) { b.flair = x }
+        if let x = opt("upright").flatMap(Upright.init) { b.upright = x }
         if let s = opt("size")?.split(separator: "x").compactMap({ Int($0) }), s.count == 2 { b.width = s[0]; b.height = s[1] }
         let items = picked(cat), an = cat.analyses(Set(items.map(\.id)))
         let mu = try MusicAnalyzer.analyze(URL(fileURLWithPath: opt("music")!))
@@ -224,7 +231,8 @@ do {
           klatka setup --root /Volumes/Photos                          photos in a folder this Mac can open
           klatka models                                                loads the models (about 1.4 GB, once)
           klatka songs                                                 loads a few free songs to begin with
-          klatka index                                                 reads names, dates and places of all photos
+          klatka places [use NUMBER]                                   your folders with photos; opens another one
+          klatka index [--all]                                         reads names, dates and places of what is new
           klatka doctor                                                checks everything and says what is missing
         Making films without the app
           klatka analyze --from 2026-07-01 --to 2026-07-14

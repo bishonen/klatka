@@ -18,7 +18,7 @@ extension ShotLayout {
     var icon: String {
         switch self {
         case .full: "rectangle"; case .duo: "rectangle.split.2x1"; case .trio: "rectangle.split.3x1"; case .letters: "character"; case .wall: "square.grid.3x3.fill"
-        case .quad: "square.grid.2x2"; case .prints: "photo.stack"; case .gallery: "rectangle.portrait.on.rectangle.portrait.angled"; case .rewind: "clock.arrow.circlepath"; case .map: "map"
+        case .quad: "square.grid.2x2"; case .prints: "photo.stack"; case .gallery: "rectangle.portrait.on.rectangle.portrait.angled"; case .rewind: "clock.arrow.circlepath"; case .map: "map"; case .whole: "rectangle.portrait.center.inset.filled"
         }
     }
 }
@@ -27,7 +27,7 @@ extension Shot {
     var signs: [String] {
         var f: [String] = []
         if sound > 0 { f.append("speaker.wave.2.fill") }
-        if ![ShotLayout.full, .duo, .trio].contains(layout) { f.append(layout.icon) }
+        if ![ShotLayout.full, .duo, .trio, .whole].contains(layout) { f.append(layout.icon) }
         if pop != nil { f.append("person.and.background.dotted") }
         if cells[0].play != .forward { f.append(cells[0].play.icon) }
         return f
@@ -343,7 +343,7 @@ final class StripView: NSView {
             if let ti = p.titles.first(where: { $0.id == id }) { drag = .title(id, side, ti, marked: false); if !model.player.playing, !(ti.start...ti.end).contains(model.player.now) { model.player.seek(ti.start + min(1.6, ti.duration * 0.6)) } }
         case .shot(let i):
             if e.clickCount == 2 { model.player.seek(p.shots[i].start); model.player.play(); return }
-            if m.contains(.option), p.shots[i].cells[0].item.kind == .video, p.shots[i].layout == .full { model.select(i); drag = .slip(i, from: p.shots[i].cells[0].sourceIn, marked: false); NSCursor.closedHand.set(); return }
+            if m.contains(.option), p.shots[i].cells[0].item.kind == .video, p.shots[i].single { model.select(i); drag = .slip(i, from: p.shots[i].cells[0].sourceIn, marked: false); NSCursor.closedHand.set(); return }
             if m.contains(.shift) || m.contains(.command) { model.select(i, extend: m.contains(.shift), toggle: m.contains(.command)); return }
             drag = .shot(i, moved: false)
         }

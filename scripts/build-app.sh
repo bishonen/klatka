@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds Klatka.app next to the package, or in another folder: build-app.sh [folder]. Needs only the Command Line Tools.
 set -euo pipefail
-cd "$(dirname "$0")/.."; VERSION=3.1; DEST="${1:-$(pwd)}"; mkdir -p "$DEST"; DEST="$(cd "$DEST" && pwd -P)"
+cd "$(dirname "$0")/.."; VERSION=3.2; DEST="${1:-$(pwd)}"; mkdir -p "$DEST"; DEST="$(cd "$DEST" && pwd -P)"
 swift build -c release --product KlatkaApp
 swift build -c release --product klatka
 [ -x Tools/ffmpeg ] && [ -d Tools/exiftool ] || scripts/fetch-tools.sh

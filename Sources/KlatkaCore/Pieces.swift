@@ -116,6 +116,8 @@ extension Director {
 
     func build(_ piece: Piece, _ shot: inout Shot, _ hero: Candidate, _ s: Slot, _ e: Event, before: Event?, used: inout Set<String>, m: MusicAnalysis, aspect A: Double, index i: Int, q: (Double) -> Double) -> Bool {
         let T = m.beatPeriod < 0.415 ? m.beatPeriod * 2 : m.beatPeriod
+        // these end with one picture that fills the frame
+        if piece != .map, Self.odd(hero.item, A), !Self.fits(hero, aspect: A) { return false }
         shot.pulses = []; shot.sound = 0
         func cell(_ c: Candidate, _ k: Int) -> Cell { var x = frame(c, slot: s, aspect: A, index: i + k); if c.isVideo { x.rateIn = 1; x.rateOut = 1; x.sourceIn = Self.start(c, s.dur) }; return x }
         switch piece {

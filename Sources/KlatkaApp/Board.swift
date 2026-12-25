@@ -113,7 +113,7 @@ struct Shortcuts: View {
         ("Play", [("Space", "Play, pause"), ("J  K  L", "Back, stop, forward; again for faster"), ("←  →", "One frame, with ⇧ ten"), ("↑  ↓", "Previous, next cut"), ("Home  End", "Start, end"), ("/", "Repeat the shot"), ("F", "Only the picture")]),
         ("Change", [("R  ⇧R", "Next, previous picture for this shot"), ("⌘B", "Split at the playhead"), ("⌫", "Remove"), ("T", "Add a title"), ("⌘L", "Lock"), ("⌘Z  ⇧⌘Z", "Undo, redo")]),
         ("On the timeline", [("Drag a cut", "Snaps to the beat, ⌥ to be free"), ("⌥ drag a video", "Use another part of it"), ("Drag a shot", "Move it, ⌥ to swap two"), ("⇧ or ⌘ click", "Choose several"), ("Pinch, ⌘ + −", "Zoom, ⇧Z for the whole film"), ("S", "Skimming on, off")]),
-        ("Show", [("P", "Pictures"), ("G", "Composition lines"), ("⌘1  ⌘2  ⌘3", "Material, storyboard, film"), ("Esc", "Choose nothing"), ("?", "This page")]),
+        ("Show", [("P", "Pictures"), ("G", "Composition lines"), ("⌘1  ⌘2  ⌘3", "Material, storyboard, film"), ("⌘4", "Library: folders, files, storage"), ("Esc", "Choose nothing"), ("?", "This page")]),
     ]
     var body: some View {
         ZStack {

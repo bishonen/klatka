@@ -22,6 +22,9 @@ public enum Play: String, Codable, CaseIterable, Sendable, Identifiable {
     public var title: String { switch self { case .forward: "Forwards"; case .backward: "Backwards"; case .boomerang: "There and back"; case .stutter: "Beat repeat" } }
 }
 
+/// A point in the picture at one second of a clip.
+public struct Aim: Codable, Hashable, Sendable { public var t: Double, x: Double, y: Double }
+
 public struct Cell: Codable, Hashable, Sendable {
     public var item: MediaItem
     public var from = Framing(), to = Framing()
@@ -47,6 +50,8 @@ public struct Cell: Codable, Hashable, Sendable {
     public var play = Play.forward
     /// Beat repeat: how long the repeated piece is, in seconds, and how often it is heard and seen.
     public var loop = 0.5, loops = 3
+    /// Video: where the picture looks as time goes by, so a tight crop stays on whoever moves. In seconds of the clip.
+    public var path: [Aim]?
     public init(item: MediaItem) { self.item = item }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -55,7 +60,23 @@ public struct Cell: Codable, Hashable, Sendable {
         fx = c.or(.fx, 0.5); fy = c.or(.fy, 0.5); delay = c.or(.delay, 0); sourceIn = c.or(.sourceIn, 0)
         rateIn = c.or(.rateIn, 1); rateOut = c.or(.rateOut, 1); knee = c.or(.knee, 0.35); ev = c.or(.ev, 0)
         burst = c.or(.burst, []); burstStep = c.or(.burstStep, 0); steady = c.or(.steady, true)
-        play = c.or(.play, .forward); loop = c.or(.loop, 0.5); loops = c.or(.loops, 3)
+        play = c.or(.play, .forward); loop = c.or(.loop, 0.5); loops = c.or(.loops, 3); path = c.or(.path, nil)
+    }
+    /// The centre of the crop at one second of the clip, without corners in the movement.
+    /// Someone frames it by hand: from now on it stays where it was at that moment.
+    public mutating func hold(at t: Double, of d: Double) {
+        guard let p = aim(sourceTime(t, d)) else { path = nil; return }
+        from.cx = p.0; from.cy = p.1; to.cx = p.0; to.cy = p.1; path = nil
+    }
+    func aim(_ t: Double) -> (Double, Double)? {
+        guard let p = path, p.count > 1 else { return nil }
+        func at(_ t: Double) -> (Double, Double) {
+            guard let k = p.lastIndex(where: { $0.t <= t }) else { return (p[0].x, p[0].y) }
+            guard k + 1 < p.count else { return (p[k].x, p[k].y) }
+            let u = (t - p[k].t) / max(0.01, p[k + 1].t - p[k].t); return (p[k].x + (p[k + 1].x - p[k].x) * u, p[k].y + (p[k + 1].y - p[k].y) * u)
+        }
+        let v = [-0.8, -0.4, 0, 0.4, 0.8].map { at(t + $0) }
+        return (v.map(\.0).reduce(0, +) / 5, v.map(\.1).reduce(0, +) / 5)
     }
 
     func rate(_ u: Double) -> Double {
@@ -96,16 +117,32 @@ public struct Cell: Codable, Hashable, Sendable {
 /// `letters`: every letter of the film's name is a window onto another moment. `wall`: the camera pulls back until the picture is one of many.
 /// `quad`: four panels uncover one by one, then one of them takes over. `prints`: photographs fall on a table. `gallery`: a flight past pictures hanging in a dark room.
 /// `rewind`: the whole film runs backwards. `map`: the way from one place to the next.
+/// `whole`: a picture of another shape than the film, uncropped, standing in its own light.
 public enum Layout: String, Codable, CaseIterable, Sendable {
-    case full, duo, trio, letters, wall, quad, prints, gallery, rewind, map
+    case full, duo, trio, letters, wall, quad, prints, gallery, rewind, map, whole
     /// Drawn by the camera that moves through space.
     public var spatial: Bool { [.prints, .gallery, .rewind, .map].contains(self) }
     public var title: String {
         switch self {
         case .full: "One picture"; case .duo: "Side by side"; case .trio: "Three upright"; case .letters: "In the letters"; case .wall: "Picture wall"
-        case .quad: "Four panels"; case .prints: "Prints on a table"; case .gallery: "Gallery flight"; case .rewind: "Rewind"; case .map: "Travel map"
+        case .quad: "Four panels"; case .prints: "Prints on a table"; case .gallery: "Gallery flight"; case .rewind: "Rewind"; case .map: "Travel map"; case .whole: "The whole picture"
         }
     }
+}
+
+/// How a picture stands that is shown whole.
+public struct Stand: Codable, Hashable, Sendable {
+    /// `back`: starts close and pulls back until all of it is there. `into`: starts whole and goes in on what matters.
+    public enum Move: String, Codable, CaseIterable, Sendable { case still, back, into
+        public var title: String { switch self { case .still: "Stays whole"; case .back: "Pulls back"; case .into: "Goes in" } }
+    }
+    /// -1 left … 1 right
+    public var side = 0.0
+    public var move = Move.still
+    /// How much of the way to filling the frame it is opened, as far as nobody is cut off: 0 all of the picture … 1 the whole frame.
+    public var open = 0.0
+    public init(side: Double = 0, move: Move = .still, open: Double = 0) { self.side = side; self.move = move; self.open = open }
+    public init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); side = c.or(.side, 0); move = c.or(.move, .still); open = c.or(.open, 0) }
 }
 
 /// SwiftUI has a Layout too.
@@ -180,9 +217,12 @@ public struct Shot: Codable, Identifiable, Hashable, Sendable {
     /// When the person steps out of the photograph like a paper cut-out, in seconds of the shot.
     public var pop: Double?
     public var route: Route?
+    public var stand: Stand?
+    /// One picture has the frame to itself.
+    public var single: Bool { layout == .full || layout == .whole }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        mark = c.or(.mark, 0); dive = c.or(.dive, 0); pop = c.or(.pop, nil); route = c.or(.route, nil)
+        mark = c.or(.mark, 0); dive = c.or(.dive, 0); pop = c.or(.pop, nil); route = c.or(.route, nil); stand = c.or(.stand, nil)
         id = c.or(.id, UUID()); start = try c.decode(Double.self, forKey: .start); duration = try c.decode(Double.self, forKey: .duration)
         layout = c.or(.layout, .full); cells = try c.decode([Cell].self, forKey: .cells); transition = c.or(.transition, Transition()); ease = c.or(.ease, .drift)
         pulses = c.or(.pulses, []); sound = c.or(.sound, 0); chapter = c.or(.chapter, 0); why = c.or(.why, ""); locked = c.or(.locked, false); tiles = c.or(.tiles, [])
@@ -364,6 +404,8 @@ public struct Material: Codable, Sendable, Equatable {
     public var from: Double, to: Double
     public var folders: [String] = []
     public var photos = true, videos = true
+    /// Pictures from chats too. Films from before version 3.2 don't say.
+    public var chats: Bool?
     public var brief = Brief()
     public init(from: Double, to: Double) { self.from = from; self.to = to }
 }

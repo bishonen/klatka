@@ -22,8 +22,23 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     @Published var seeing = false
 
     // Library
-    private(set) var catalog: Catalog?
+    var catalog: Catalog?
+    /// What films can be made of; `everything` also has what is kept out and what turned out to be documents.
     @Published var items: [MediaItem] = []
+    @Published var everything: [MediaItem] = []
+    @Published var out: Set<String> = []
+    /// Pictures that came through a chat.
+    @Published var chats: Set<String> = []
+    /// Folders that were ever open, and the one that is.
+    @Published var places: [Place] = []
+    @Published var here: Place?
+    /// Counts up whenever another folder is opened: what comes back late from the old one is thrown away.
+    var turn = 0
+    var looking = TokenBox(), sights = TokenBox(), asked = Date.distantPast
+    /// Pictures being looked at in the background.
+    @Published var seeingNow: (Int, Int)?
+    enum Page: String, CaseIterable { case folders = "Folders", files = "Files", films = "Films and music", storage = "Storage" }
+    @Published var exploring: Page?
     @Published var suggestions: [Suggestion] = []
     @Published var albums: [(name: String, count: Int)] = []
     var analyses: [String: (Analysis, [Float])] = [:]
@@ -60,7 +75,7 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     @Published var project: Project? { didSet { player.project = project; autosave() } }
     /// Up to version 0.3 there was only this one. It is read once and never written again.
     static let lastFilm = Catalog.support.appendingPathComponent("last.kadr") // from the time before films had names
-    static let filmFolder: URL = { let u = testing ? FileManager.default.temporaryDirectory.appendingPathComponent("KlatkaTest-\(getpid())") : Catalog.support.appendingPathComponent("Films"); try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true); return u }()
+    static let filmFolder: URL = { let u = testing && !(elsewhere && Snapshot.value("--snapshot") != nil) ? FileManager.default.temporaryDirectory.appendingPathComponent("KlatkaTest-\(getpid())") : Catalog.support.appendingPathComponent("Films"); try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true); return u }()
     @Published var films: [Film] = []
     /// Where the film on screen lives. Every change is saved there by itself.
     @Published var filmURL: URL? { didSet { if !Self.testing, !Self.elsewhere { UserDefaults.standard.set(filmURL?.path, forKey: "film") } } }
@@ -83,24 +98,26 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     private var enough = TokenBox()
     func thatsEnough() { enough.stop = true }
 
-    /// Reads what is new on the NAS (headers only).
-    func lookForNew() {
-        guard let cat = catalog, indexing == nil else { return }
-        indexing = "Listing the files \(place)…"
-        Task.detached(priority: .utility) { [weak self] in
-            do {
-                let r = try Indexer.run(cat, progress: { n, t in Task { @MainActor in self?.indexing = "Reading \(n.formatted()) of \(t.formatted()) new files" } })
-                let all = Importer.dedupe(cat.items())
-                await MainActor.run { self?.reloaded(all); self?.indexing = nil; self?.status = r.added == 0 ? "Nothing new \(self?.place ?? "")" : "\(r.added.formatted()) new files found" }
-            } catch { await MainActor.run { self?.indexing = nil; self?.error = "\(error)" } }
-        }
-    }
-    private func reloaded(_ all: [MediaItem]) {
-        items = all.filter { !(analyses[$0.id]?.0.look.utility ?? false) }
+    func reloaded(_ all: [MediaItem]) {
+        // someone who looks at everything up to the last picture wants to see the new ones too
+        let open = everything.isEmpty || to.timeIntervalSince1970 + Self.day >= (everything.last?.date ?? 0)
+        everything = all; chats = Set(all.lazy.filter(\.fromChat).map(\.id))
         var n: [String: Int] = [:]
         for i in all { n[i.album, default: 0] += 1 }
         albums = n.map { ($0.key, $0.value) }.sorted { $0.0.localizedCompare($1.0) == .orderedAscending }
-        refilter()
+        if open, let l = all.last, l.date > to.timeIntervalSince1970 { to = Date(timeIntervalSince1970: l.date) }
+        settle()
+    }
+    /// Works out again which pictures can go into films.
+    func settle() { items = everything.filter { !(analyses[$0.id]?.0.look.utility ?? false) && !out.contains($0.id) }; refilter() }
+    /// The film on screen in a new state that nobody has to undo.
+    func replace(_ p: Project) { dirty = true; project = p }
+    func stopWork() { looking.stop = true; indexing = nil; stopSeeing(); fetchStop.stop = true; originals = nil; working = nil; listener.stop(); player.pause() }
+    /// Puts the film away. It is saved.
+    func close() { saveNow(); undo = []; redo = []; selected = nil; titleID = nil; project = nil; filmURL = nil; dirty = false; mode = .material }
+    func clearLibrary() {
+        turn += 1; catalog = nil; items = []; everything = []; shown = []; analyses = [:]; suggestions = []; albums = []; folders = []; out = []; chats = []; must = []; never = []; hits = nil; query = ""
+        status = "Opening \(here?.title ?? "your library")…"; asked = .distantPast
     }
     /// The shot the inspector shows; more can be chosen together with it.
     @Published var selected: Int? { didSet { if let i = selected { if !chosen.contains(i) { chosen = [i] }; titleID = nil } else { chosen = [] } } }
@@ -117,6 +134,8 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     @Published var help = false
     @Published var photos = true { didSet { refilter() } }
     @Published var videos = true { didSet { refilter() } }
+    /// Pictures from chats, if there are any.
+    @Published var fromChats = true { didSet { refilter() } }
     /// What happens in the background, in a few words.
     @Published var working: String?
     @Published var originals: (Int, Int)?
@@ -138,29 +157,27 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     @Published var settling = false
     /// Where the photos are, for sentences: "on the NAS", "in your folder".
     @Published var place = "on the NAS"
-    func settled() { settling = false; suggestions = []; folders = []; start(); more = true }
-    private var more = false
-    private func start() {
-        place = NASConfig.load().place; brief.language = FilmLanguage.standard
-        loadSongs()
+    func settled() { settling = false; stopWork(); if NASConfig.load().here.catalogue != here?.catalogue { close() }; clearLibrary(); start() }
+    func start() {
+        loadPlaces(); brief.language = FilmLanguage.standard
+        loadSongs(); let turn = turn
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let cat = try? Catalog() else { return }
             let all = Importer.dedupe(cat.items())
             let an = cat.analyses()
-            await self?.opened(cat, all, an)
+            let out = cat.out()
+            await self?.opened(cat, all, an, out, turn)
         }
     }
 
-    private func opened(_ c: Catalog, _ all: [MediaItem], _ an: [String: (Analysis, [Float])]) {
-        catalog = c; items = all.filter { !(an[$0.id]?.0.look.utility ?? false) || an[$0.id] == nil }; analyses = an
+    private func opened(_ c: Catalog, _ all: [MediaItem], _ an: [String: (Analysis, [Float])], _ no: Set<String>, _ t: Int) {
+        guard t == turn else { return }
+        catalog = c; analyses = an; out = no
         if let l = all.last { to = Date(timeIntervalSince1970: l.date) }
         // start with the last year of material
         from = Date(timeIntervalSince1970: max(all.first?.date ?? 0, (all.last?.date ?? 0) - 365 * Self.day))
-        var n: [String: Int] = [:]
-        for i in all { n[i.album, default: 0] += 1 }
-        albums = n.map { ($0.key, $0.value) }.sorted { $0.0.localizedCompare($1.0) == .orderedAscending }
+        reloaded(all)
         status = "\(all.count.formatted()) pictures and videos, \(all.count { an[$0.id] != nil }.formatted()) looked at"
-        refilter()
         let seen = all.filter { an[$0.id] != nil }, lang = brief.language
         Task.detached(priority: .utility) { [weak self] in
             var b = Brief(); b.language = lang
@@ -169,13 +186,12 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
                 guard let c = e.cands.filter({ !$0.isVideo && $0.item.aspect > 1 }).max(by: { $0.score < $1.score }) ?? e.cands.max(by: { $0.score < $1.score }) else { return nil }
                 return Suggestion(title: e.title, sub: e.sub + " " + Date(timeIntervalSince1970: e.from).formatted(.dateTime.year()), from: e.from, to: e.to, cover: c.item, count: e.cands.count)
             }
-            await MainActor.run { self?.suggestions = s }
+            await MainActor.run { if self?.turn == t { self?.suggestions = s } }
         }
         if let p = CommandLine.arguments.firstIndex(of: "--open").map({ CommandLine.arguments[$0 + 1] }) { open(URL(fileURLWithPath: p)) }
-        else if project == nil { reopen() }
+        else if let m = project?.material { adopt(m) } else if project == nil, t == 0 { reopen() }
         listFilms()
-        // the setup may have been left before everything was read
-        if more { more = false; lookForNew() }
+        if !Self.testing || CommandLine.arguments.contains("--check") { lookForNew(quiet: !all.isEmpty) }
         Task.detached(priority: .background) { Catalog.trimCache() }
     }
 
@@ -237,7 +253,7 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
 
     private var inRange: [MediaItem] {
         let a = (from.timeIntervalSince1970 / Self.day).rounded(.down) * Self.day, b = ((to.timeIntervalSince1970 / Self.day).rounded(.down) + 1) * Self.day
-        return items.filter { $0.date >= a && $0.date < b && (folders.isEmpty || folders.contains($0.album)) && ($0.kind == .photo ? photos : videos) }
+        return items.filter { $0.date >= a && $0.date < b && (folders.isEmpty || folders.contains($0.album)) && ($0.kind == .photo ? photos : videos) && (fromChats || !chats.contains($0.id)) }
     }
     func refilter() {
         var r = inRange
@@ -287,10 +303,10 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
         (b.width, b.height) = ["16:9": (3840, 2160), "9:16": (2160, 3840), "1:1": (2160, 2160), "4:5": (2160, 2700)][format] ?? (3840, 2160)
         let known = analyses, locked = again ? project : nil
         var mat = KlatkaCore.Material(from: from.timeIntervalSince1970, to: to.timeIntervalSince1970)
-        mat.folders = folders.sorted(); mat.photos = photos; mat.videos = videos; mat.brief = b
+        mat.folders = folders.sorted(); mat.photos = photos; mat.videos = videos; mat.chats = fromChats; mat.brief = b
         let settings = mat
         busy = ("Looking through \(mine.count.formatted()) pictures and videos", 0)
-        enough = TokenBox(); let stop = enough
+        enough = TokenBox(); let stop = enough; stopSeeing()
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 var an = known
@@ -338,7 +354,7 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
 
     /// Puts the settings a film was made with back into the panels.
     func adopt(_ m: KlatkaCore.Material) {
-        from = Date(timeIntervalSince1970: m.from); to = Date(timeIntervalSince1970: m.to); folders = Set(m.folders); photos = m.photos; videos = m.videos
+        from = Date(timeIntervalSince1970: m.from); to = Date(timeIntervalSince1970: m.to); folders = Set(m.folders); photos = m.photos; videos = m.videos; fromChats = m.chats ?? true
         let seed = brief.seed
         brief = m.brief; brief.seed = max(seed, m.brief.seed); must = m.brief.must; never = m.brief.never
         wholeSong = m.brief.length == nil; if let l = m.brief.length { seconds = l }
@@ -362,7 +378,11 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     /// The film that was open last time; the single film of an older version moves into the folder first.
     private func reopen() {
         let fm = FileManager.default
-        if !Self.elsewhere, let s = UserDefaults.standard.string(forKey: "film") ?? UserDefaults(suiteName: "local.kadr")?.string(forKey: "film"), fm.fileExists(atPath: s) { open(URL(fileURLWithPath: s)); return }
+        if !Self.elsewhere, let s = UserDefaults.standard.string(forKey: "film") ?? UserDefaults(suiteName: "local.kadr")?.string(forKey: "film"), fm.fileExists(atPath: s) {
+            // only if it was made from the folder that is open now
+            let u = URL(fileURLWithPath: s); if let p = try? Project.load(u), let q = Place.of(p), q.catalogue != here?.catalogue { return }
+            open(u); return
+        }
         guard !Self.testing, let old = try? Data(contentsOf: Self.lastFilm), let p = try? Project.load(Self.lastFilm) else { return }
         let have = ((try? fm.contentsOfDirectory(at: Self.filmFolder, includingPropertiesForKeys: nil)) ?? []).first { (try? Data(contentsOf: $0)) == old }
         let u = have ?? Self.freeName(p.title.isEmpty ? "Film" : p.title)
@@ -378,7 +398,7 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
                 guard let p = try? Project.load(u) else { return nil }
                 let d = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
                 // the opening picture is its poster, or the most beautiful one after a lettered opening
-                let c = (p.shots.first { $0.layout == .full } ?? p.shots.first)?.cells.first
+                let c = (p.shots.first { $0.single } ?? p.shots.first)?.cells.first
                 return Film(url: u, name: u.deletingPathExtension().lastPathComponent, changed: d, length: p.duration, shots: p.shots.count, cover: c?.item, coverAt: c?.item.kind == .video ? c?.sourceIn : nil)
             }.sorted { $0.changed > $1.changed }
             await MainActor.run { if self?.films != l { self?.films = l } }
@@ -550,7 +570,7 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     func split(at t: Double) {
         guard let p = project, let i = p.shotIndex(at: t) else { return }
         let x = beat(t), s = p.shots[i]
-        guard s.layout == .full || s.layout == .trio, x > s.start + 0.3, x < s.end - 0.3 else { return }
+        guard s.single || s.layout == .trio || s.layout == .duo, x > s.start + 0.3, x < s.end - 0.3 else { return }
         edit { cut(&$0, i, x) }
         selected = i + 1
     }
@@ -563,8 +583,18 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     /// Panels, prints, a gallery, or one picture again.
     func reshape(_ i: Int, _ l: ShotLayout) {
         guard var p = project, p.shots.indices.contains(i), p.shots[i].layout != l else { return }
+        if l == .duo || l == .trio {
+            guard Director.beside(&p, shot: i, as: l, analyses: analyses) else { error = "This chapter has no other upright pictures that go with it."; return }
+            edit { $0 = p }; selected = i; player.seek(p.shots[i].start); fetchOriginals(); return
+        }
+        if l == .whole || (l == .full && Director.odd(p.shots[i].item, p.aspect)) { stand(i, l, p.shots[i].stand ?? Stand()); return }
         guard Director.reshape(&p, shot: i, into: l, analyses: analyses) else { error = "This chapter has too few other pictures or too little time for that. Try it on a longer shot."; return }
         edit { $0 = p }; selected = i; player.seek(p.shots[i].start); fetchOriginals()
+    }
+    /// How an upright picture stands in a wide film.
+    func stand(_ i: Int, _ l: ShotLayout, _ s: Stand) {
+        guard var p = project, p.shots.indices.contains(i) else { return }
+        Director.stand(&p, shot: i, as: l, s, analyses: analyses); edit { $0 = p }; selected = i; player.seek(p.shots[i].start); fetchOriginals()
     }
     func play(_ i: Int, _ k: Play) { edit { p in if let m = p.music, p.shots.indices.contains(i) { Director.play(&p.shots[i], k, m, fps: p.fps) } }; fetchOriginals() }
     func pop(_ i: Int, _ on: Bool) { edit { p in if let m = p.music, p.shots.indices.contains(i) { p.shots[i].pop = on ? Director.popTime(p.shots[i], m, fps: p.fps) : nil } }; if on { player.seek(project!.shots[i].start) } }
@@ -604,12 +634,14 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
 
     func open(_ u: URL) {
         do {
-            let p = try Project.load(u)
+            var p = try Project.load(u)
+            if let c = catalog { let m = c.moved(); if !m.isEmpty { p.follow(m) { c.item($0) } } }
             saveNow(); undo = []; redo = []; project = nil; dirty = false
             // a file from elsewhere stays as it is; changes go to a copy among the films
             if u.deletingLastPathComponent().resolvingSymlinksInPath().path == Self.filmFolder.resolvingSymlinksInPath().path { filmURL = Self.filmFolder.appendingPathComponent(u.lastPathComponent) }
             else { let c = Self.freeName(u.deletingPathExtension().lastPathComponent); try? FileManager.default.copyItem(at: u, to: c); filmURL = c }
             show(p); if let m = p.material { adopt(m) }
+            followFilm(p)
         } catch { self.error = "Cannot open \(u.lastPathComponent): \(error)" }
     }
     func openPanel() {

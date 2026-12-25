@@ -18,6 +18,7 @@ import KlatkaCore
             if let z = value("--zoom").flatMap(Double.init) { m.zoom = z }
             if let k = value("--many").flatMap(Int.init), let i = m.selected { m.select(i + k, extend: true) }
             if CommandLine.arguments.contains("--help") { m.help = true }
+            if let x = value("--explore").flatMap(Model.Page.init) { m.exploring = x }
             if let h = value("--export").flatMap(Int.init) { m.exportHeight = h; m.choosingExport = true }
             if value("--music") != nil { m.browse = m.mode == .material ? .next : .film; m.listener.muted = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { if value("--music") == "web" { if let t = m.tracks.dropFirst(2).first, let u = URL(string: t.url) { m.listener.play(u, from: 50, length: t.seconds) } } else if m.songs.count > 3 { m.listener.play(m.songs[3], from: 61) } } }
             if CommandLine.arguments.contains("--play") { m.player.play() }
@@ -122,7 +123,7 @@ import KlatkaCore
                 m.titleID = nil; m.selected = nil; m.skimming = true; m.player.seek(12); await rest(200)
                 ev(.mouseMoved, at(15.2)); await rest(150); let sk = m.player.skim; check("skimming follows the mouse", sk.map { abs($0 - 15.2) < 0.05 } == true && abs(m.player.now - 12) < 0.05); m.player.skim = nil
                 // keys
-                w.makeFirstResponder(nil); await key(" ", 49); await rest(300); check("space plays", m.player.playing); await key(" ", 49); check("space stops", !m.player.playing)
+                w.makeFirstResponder(nil); await key(" ", 49); await until { m.player.playing }; check("space plays", m.player.playing); await key(" ", 49); check("space stops", !m.player.playing)
                 m.player.seek(12); let t0 = m.player.now; await key("\u{F703}", 124); check("→ one frame", abs(m.player.now - t0 - 1 / m.project!.fps) < 0.005)
                 await key("\u{F701}", 125); let sel = m.selected; check("↓ next cut", sel != nil && abs(m.player.now - m.project!.shots[sel!].start) < 0.02)
                 let was = m.project!.shots[sel!].item.id; await key("r", 15); check("R next picture", m.project!.shots[sel!].item.id != was); await key("R", 15, .shift); check("⇧R picture before", m.project!.shots[sel!].item.id == was)
@@ -144,6 +145,7 @@ import KlatkaCore
             check("open")
             let i = m.project!.shots.indices.first { m.project!.shots[$0].layout == .full && m.project!.bench.indices.contains(m.project!.shots[$0].chapter) && !m.project!.bench[m.project!.shots[$0].chapter].isEmpty && $0 > 5 }!
             let other = m.project!.bench[m.project!.shots[i].chapter][0]
+            let tenth = m.project!.shots[10].item.id
             m.swap(i, other); check("swap", m.project!.shots[i].item.id == other.id && m.project!.duration == len)
             let a = m.project!.shots[10].item.id, b = m.project!.shots[14].item.id
             m.exchange(10, 14); check("reorder", m.project!.shots[10].item.id == b && m.project!.shots[14].item.id == a)
@@ -153,7 +155,7 @@ import KlatkaCore
             let big = m.project!.shots.indices.filter { m.project!.shots[$0].layout == .full }.max { m.project!.shots[$0].duration < m.project!.shots[$1].duration }!
             m.split(at: m.project!.shots[big].start + m.project!.shots[big].duration / 2); check("split", m.project!.shots.count == n + 1)
             m.remove(20); check("remove", m.project!.shots.count == n && abs(m.project!.duration - len) < 0.01)
-            for _ in 0..<5 { m.undoLast() }; check("undo ×5", m.project!.shots.count == n && m.project!.shots[10].item.id == a)
+            for _ in 0..<5 { m.undoLast() }; check("undo ×5", m.project!.shots.count == n && m.project!.shots[10].item.id == tenth)
             m.redoLast(); check("redo", m.project!.shots[i].item.id == other.id)
             // --- version 2.0
             if CommandLine.arguments.contains("--tricks") {
@@ -202,12 +204,77 @@ import KlatkaCore
                 if let e = m.error { print(e); bad += 1 }
                 print(bad == 0 ? "ALL OK" : "\(bad) FAILED"); try? FileManager.default.removeItem(at: Model.filmFolder); exit(bad == 0 ? 0 : 1)
             }
+            // --- version 3.2: upright pictures in a wide film
+            if CommandLine.arguments.contains("--upright") {
+                let up = m.project!.shots.indices.filter { let s = m.project!.shots[$0]; return $0 > 1 && $0 < n - 1 && s.single && s.duration > 1 && Director.upright(s.item, m.project!.aspect) }
+                print("     \(up.count) upright shots"); guard let k = up.first(where: { m.project!.shots[$0].item.kind == .video }) ?? up.first else { print("FAIL no upright shot"); exit(1) }
+                let id = m.project!.shots[k].item.id
+                @MainActor func seen(_ w: String) async { let s = m.project!.shots[k]; m.player.seek(s.start + s.duration * 0.6); await until(20) { m.player.view?.ready(at: m.player.now) == true }; check("  it can be seen: \(w)", m.player.view?.ready(at: m.player.now) == true) }
+                m.reshape(k, .full); check("fills the frame", m.project!.shots[k].layout == .full && m.project!.shots[k].item.id == id); await seen("full")
+                m.reshape(k, .whole); check("is shown whole", m.project!.shots[k].layout == .whole && m.project!.shots[k].stand != nil && m.project!.shots[k].item.id == id); await seen("whole")
+                for v in Stand.Move.allCases {
+                    m.stand(k, .whole, Stand(side: 1, move: v)); let s = m.project!.shots[k], A = m.project!.aspect, a = Renderer.window(s, at: 0.01, aspect: A), z = Renderer.window(s, at: s.duration - 0.01, aspect: A), narrow = s.item.aspect / A
+                    let right = switch v { case .still: abs(a.w - narrow) < 0.01 && abs(z.w - narrow) < 0.01; case .back: a.w > 0.97 && abs(z.w - narrow) < 0.03; case .into: abs(a.w - narrow) < 0.03 && z.w > 0.97 }
+                    check("“\(v.title)”: \(String(format: "%.2f → %.2f", a.w, z.w)) of the width", right && a.x > -0.001 && a.x + a.w < 1.001 && z.x > -0.001 && z.x + z.w < 1.001); await seen(v.rawValue)
+                }
+                for l in [ShotLayout.duo, .trio] { m.error = nil; m.reshape(k, l); let s = m.project!.shots[k]; check("becomes “\(l.title)”\(m.error.map { ": \($0)" } ?? "")", s.layout == l && s.cells.count == (l == .duo ? 2 : 3) && s.cells.contains { $0.item.id == id } && s.cells.allSatisfy { $0.delay < s.duration - 0.2 }); await seen(l.rawValue) }
+                m.reshape(k, .whole); check("and is one picture again", m.project!.shots[k].single && m.project!.shots[k].cells.count == 1)
+                for (i, s) in m.project!.shots.enumerated() where s.cells.contains(where: { $0.path != nil }) { let c = s.cells[0]; print("     shot \(i + 1) follows: \(c.path!.count) points, \(String(format: "%.2f to %.2f", c.path!.map(\.y).min()!, c.path!.map(\.y).max()!))") }
+                print(bad == 0 ? "ALL OK" : "\(bad) FAILED"); try? FileManager.default.removeItem(at: Model.filmFolder); exit(bad == 0 ? 0 : 1)
+            }
+            // --- version 3.2: how long the library pages take with everything in them
+            if CommandLine.arguments.contains("--shelf") {
+                final class Beat { var last = Date(), worst = 0.0 }; let beat = Beat()
+                let timer = Timer(timeInterval: 0.01, repeats: true) { _ in let d = -beat.last.timeIntervalSinceNow; beat.worst = max(beat.worst, d); beat.last = Date() }; RunLoop.main.add(timer, forMode: .common)
+                func lap(_ w: String, _ t: Date) { print("     \(w): \(String(format: "%.2f s, window stood still for at most %.2f s", -t.timeIntervalSinceNow, beat.worst))"); beat.worst = 0 }
+                @MainActor func table(_ v: NSView?) -> NSTableView? { guard let v else { return nil }; if let t = v as? NSTableView { return t }; for x in v.subviews { if let t = table(x) { return t } }; return nil }
+                @MainActor func now() -> NSTableView? { NSApp.windows.lazy.compactMap { table($0.contentView) }.first }
+                try? await Task.sleep(for: .seconds(4)); beat.worst = 0
+                for p in m.places.reversed() + m.places.reversed() where p.catalogue != m.here?.catalogue {
+                    var t = Date(); m.exploring = nil; m.go(to: p); await until(60) { !m.everything.isEmpty }; lap("“\(p.title)” is open, \(m.everything.count.formatted()) files", t)
+                    try? await Task.sleep(for: .seconds(2)); lap("settling", t)
+                    t = Date(); m.exploring = .files; await until(60) { (now()?.numberOfRows ?? 0) == m.everything.count }; lap("file list with \(now()?.numberOfRows ?? 0) rows", t); try? await Task.sleep(for: .seconds(2)); lap("counting", t)
+                    if let v = now() {
+                        t = Date(); v.sortDescriptors = [NSSortDescriptor(key: "Name", ascending: true)]; try? await Task.sleep(for: .seconds(1.5)); lap("sorted by name", t)
+                        t = Date(); for k in 0..<40 { v.scrollRowToVisible(v.numberOfRows * k / 40); try? await Task.sleep(for: .milliseconds(25)) }; lap("scrolled through all of it", t)
+                        t = Date(); v.selectRowIndexes([5], byExtendingSelection: false); try? await Task.sleep(for: .seconds(1)); lap("one file chosen", t)
+                        t = Date(); v.selectAll(nil); try? await Task.sleep(for: .seconds(1)); lap("all files chosen", t)
+                    }
+                    for g in [Model.Page.films, .storage, .folders] { t = Date(); m.exploring = g; try? await Task.sleep(for: .seconds(0.8)); lap(g.rawValue, t) }
+                }
+                exit(0)
+            }
+            // --- version 3.2: folders. Files come and go from outside while this runs; nothing in here writes to a folder with photos
+            if CommandLine.arguments.contains("--folders") {
+                func say(_ w: String, _ ok: Bool) { print((ok ? "ok   " : "FAIL ") + w); if !ok { bad += 1 } }
+                guard m.places.count > 1, let a = m.here, let b = m.places.first(where: { $0.catalogue != a.catalogue }) else { print("FAIL two folders are needed"); exit(1) }
+                let na = m.everything.count, w0 = Date(); m.go(to: b); say("the film is put away, nothing of the old folder is left", m.project == nil && m.everything.isEmpty && m.shown.isEmpty)
+                await until(30) { !m.everything.isEmpty }; let nb = m.everything.count
+                say("“\(m.here?.title ?? "")” is open in \(String(format: "%.2f", -w0.timeIntervalSinceNow)) s: \(nb) files", m.here?.catalogue == b.catalogue && nb > 0 && nb != na)
+                m.go(to: a); m.go(to: b); m.go(to: a); try? await Task.sleep(for: .seconds(3)); say("there, back and there again: only the last one counts", m.here?.catalogue == a.catalogue && m.everything.count == na)
+                await until(30) { !m.films.isEmpty || m.indexing == nil }
+                let x = m.items.first { $0.kind == .photo }!, k = m.items.count; m.keepOut([x], true); say("kept out of films", m.items.count == k - 1 && !m.shown.contains(x) && m.catalog!.out().contains(x.id))
+                m.go(to: b); await until(30) { !m.everything.isEmpty }; m.go(to: a); await until(30) { !m.everything.isEmpty }; say("still kept out after changing folders", !m.items.contains(x) && m.everything.contains(x))
+                m.keepOut([x], false); say("let in again", m.items.contains(x) && m.catalog!.out().isEmpty)
+                m.lookAgain([x]); say("forgotten for the moment", m.analyses[x.id] == nil); await until(40) { m.seeingNow == nil }; say("looked at again", m.analyses[x.id] != nil)
+                let before = m.everything.count, was = Set(m.everything.map(\.id)); print("ADD"); await until(20) { false || FileManager.default.fileExists(atPath: a.root + "/DCIM/later/new.jpg") }; try? await Task.sleep(for: .seconds(1))
+                let w = Date(); m.lookForNew(); await until(30) { m.indexing == nil && m.everything.count > before }; say("a new file is found in \(String(format: "%.2f", -w.timeIntervalSinceNow)) s: \(m.status)", m.everything.count == before + 1)
+                let new = m.everything.first { !was.contains($0.id) }; await until(40) { m.seeingNow == nil && new.map { m.analyses[$0.id] != nil } ?? true }; say("and looked at by itself", new.map { m.analyses[$0.id] != nil } ?? false)
+                print("MOVE"); await until(20) { FileManager.default.fileExists(atPath: a.root + "/DCIM/moved/new.jpg") }; try? await Task.sleep(for: .seconds(1))
+                m.lookForNew(); await until(30) { m.indexing == nil && m.everything.contains { $0.path.contains("moved/") } }; let there = m.everything.first { $0.path.contains("moved/") }
+                say("moved, and still known: \(m.status)", m.everything.count == before + 1 && there.map { m.analyses[$0.id] != nil } ?? false)
+                print("GONE"); await until(20) { !FileManager.default.fileExists(atPath: a.root + "/DCIM/moved/new.jpg") }; try? await Task.sleep(for: .seconds(1))
+                m.lookForNew(); await until(30) { m.indexing == nil && m.everything.count == before }; say("gone from the list: \(m.status)", m.everything.count == before)
+                m.rename(b, "Second one"); say("a name of its own", m.places.contains { $0.title == "Second one" }); m.rename(b, "")
+                let c = Storage.copies(x.id).count, all = Storage.scan(); Storage.clear(only: [x.id]); let left = Storage.scan(); say("copies of one picture deleted (\(c) files), all others are there", Storage.copies(x.id).isEmpty && c > 0 && left.items.count == all.items.count - 1)
+                print(bad == 0 ? "ALL OK" : "\(bad) FAILED"); try? FileManager.default.removeItem(at: Model.filmFolder); exit(bad == 0 ? 0 : 1)
+            }
             // --- version 1.0
             if CommandLine.arguments.contains("--again") {
                 // the same film cut again: locked shots stay, the old version is one step back
-                m.adopt({ var x = KlatkaCore.Material(from: 1735084800, to: 1765670400); x.brief.title = "2025"; return x }()); m.music = URL(fileURLWithPath: m.project!.musicPath!)
+                m.adopt(m.project!.material ?? { var x = KlatkaCore.Material(from: 1735084800, to: 1765670400); x.brief.title = "2025"; return x }()); m.music = URL(fileURLWithPath: m.project!.musicPath!)
                 let file = m.filmURL; m.make(again: true); await until(60) { m.busy == nil && m.project?.material != nil }
-                let a = m.project!, k = 30; m.select(k); m.each { $0.locked = true }; let id = m.project!.shots[k].item.id
+                let a = m.project!, k = min(30, a.shots.count - 4); m.select(k); m.each { $0.locked = true }; let id = m.project!.shots[k].item.id
                 m.recut { $0.opening = .behind; $0.wall = false }; await until(60) { m.busy == nil }
                 check("cut again with another opening", m.filmURL == file && m.project!.shots.last!.layout != .wall && m.project!.titles.contains { $0.behind } && m.project!.shots.contains { $0.locked && $0.item.id == id })
                 m.undoLast(); check("the version before is one step back", m.project!.shots.map(\.id) == a.shots.map(\.id) || m.project!.shots.last!.layout == .wall)
@@ -218,7 +285,7 @@ import KlatkaCore
             check("move a shot, the rhythm stays", m.project!.shots.map(\.start) == base.shots.map(\.start) && m.project!.shots[16].item.id == ids[12] && m.project!.shots[12].item.id == ids[13]); m.undoLast()
             let put = m.items.first { x in x.kind == .photo && !ids.contains(x.id) }!, j = m.project!.shots.indices.first { $0 > 6 && m.project!.shots[$0].duration > 1.5 && m.project!.shots[$0].layout == .full }!
             m.insert(put, at: j, after: true); check("insert a picture", m.project!.shots[j + 1].item.id == put.id && m.project!.shots.count == n + 1 && abs(m.project!.duration - len) < 0.01); m.undoLast()
-            let v = m.project!.shots.indices.first { let s = m.project!.shots[$0]; return $0 > 3 && s.item.kind == .video && s.layout == .full && s.item.duration > s.duration * 3 + 4 }!
+            let v = m.project!.shots.indices.first { let s = m.project!.shots[$0]; return $0 > 3 && s.item.kind == .video && s.single && s.item.duration > s.duration + 3.5 }!
             let s0 = m.project!.shots[v].cells[0].sourceIn; m.mark(); m.slip(v, to: s0 > 2 ? s0 - 1.5 : s0 + 1.5); check("slip a video", abs(abs(m.project!.shots[v].cells[0].sourceIn - s0) - 1.5) < 0.01); m.undoLast()
             m.select(8); m.select(11, extend: true); check("choose four", m.chosen == [8, 9, 10, 11])
             m.transition(9, .slide); check("transition for all chosen", (8...11).allSatisfy { m.project!.shots[$0].transition.kind == .slide }); m.undoLast()

@@ -37,6 +37,8 @@ public struct Brief: Codable, Sendable, Equatable {
     public var ending = Ending.auto
     /// Pictures, days and places, counted, under the last title.
     public var numbers = true
+    /// Upright pictures in a wide film, and the other way round.
+    public var upright = Upright.auto
     public init() {}
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self); let z = Brief()
@@ -44,7 +46,7 @@ public struct Brief: Codable, Sendable, Equatable {
         length = c.or(.length, nil); look = c.or(.look, z.look); pace = c.or(.pace, z.pace); seed = c.or(.seed, z.seed); language = c.or(.language, z.language)
         chapterTitles = c.or(.chapterTitles, true); originalSound = c.or(.originalSound, true); must = c.or(.must, []); never = c.or(.never, [])
         design = c.or(.design, z.design); opening = c.or(.opening, z.opening); wall = c.or(.wall, true); effects = c.or(.effects, z.effects)
-        flair = c.or(.flair, z.flair); ending = c.or(.ending, z.ending); numbers = c.or(.numbers, z.numbers)
+        flair = c.or(.flair, z.flair); ending = c.or(.ending, z.ending); numbers = c.or(.numbers, z.numbers); upright = c.or(.upright, z.upright)
     }
 }
 
@@ -83,6 +85,8 @@ public struct Candidate: Sendable {
     public var burst: [MediaItem] = []
     /// Two more portraits for a triptych.
     public var mates: [Candidate] = []
+    /// Video: everything that was seen in it, second by second.
+    public var around: [VideoMoment] = []
     public var isVideo: Bool { item.kind == .video }
     /// 0 wide, 1 medium, 2 close
     var size: Int { let a = look.faces.first?.area ?? 0; return a > 0.035 ? 2 : a > 0.0035 || (look.people > 0 && look.focus.h > 0.3) ? 1 : 0 }
@@ -100,7 +104,10 @@ public final class Director {
     var rng: SeededRNG
     public private(set) var log: [String] = []
 
-    public init(_ b: Brief) { brief = b; rng = SeededRNG(b.seed) }
+    /// How upright pictures were shown so far, and on which side. They have dice of their own, so films without any stay as they were.
+    var ways: [Way] = [], lastSide = -1.0, looks: SeededRNG
+
+    public init(_ b: Brief) { brief = b; rng = SeededRNG(b.seed); looks = SeededRNG(b.seed &+ 77) }
 
     // MARK: 1 · What is worth showing
 
@@ -156,7 +163,7 @@ public final class Director {
                 for (k, v) in a.moments.enumerated() {
                     let emb = e.count >= (k + 1) * dim ? Array(e[k * dim..<(k + 1) * dim]) : []
                     var c = Candidate(item: m, look: v.look, emb: emb, date: m.date + v.time)
-                    c.at = v.time; c.motion = v.motion; c.shake = v.shake; c.panX = v.panX
+                    c.around = a.moments; c.at = v.time; c.motion = v.motion; c.shake = v.shake; c.panX = v.panX
                     let want = ["laughter": 0.34, "singing": 0.26, "cheering": 0.22, "shout": 0.12, "speech": 0.10, "water": 0.08, "birds": 0.05]
                     if let s = v.sounds.filter({ want[$0.key] != nil }).max(by: { $0.value * want[$0.key]! < $1.value * want[$1.key]! }), v.loudness > -48, (v.sounds["wind"] ?? 0) < 0.6, (v.sounds["music"] ?? 0) < (["speech", "laughter"].contains(s.key) ? 0.3 : 0.2) { c.sound = s.key; c.soundLevel = s.value * want[s.key]! }
                     c.ambient = v.loudness > -46 && (v.sounds["wind"] ?? 0) < 0.35 && (v.sounds["music"] ?? 0) < 0.15
@@ -216,6 +223,8 @@ public final class Director {
             if left < 1.6 { c.score -= 0.35 } else if left < 3.2 { c.score -= 0.12 }
             if c.at < 0.7 { c.score -= 0.1 }
         }
+        // sent in a chat: small, squeezed, and often somebody else's
+        if c.item.fromChat { c.score -= 0.07 }
         if must { c.score += 5 }
         return must || c.score > 0.12
     }
@@ -547,7 +556,8 @@ public final class Director {
         var pools: [[Candidate]] = []
         for (k, e) in ev.enumerated() {
             let need = owner.filter { $0 == k }.count
-            let single = e.cands.filter { Self.fits($0, aspect: aspect) }
+            // upright ones are shown whole or in company, so nothing has to be cut off
+            let single = e.cands.filter { Self.fits($0, aspect: aspect) || (brief.upright != .fill && Self.odd($0.item, aspect)) }
             var rest = (single + (aspect > 1.2 ? triptychs(e.cands) : [])).sorted { $0.score > $1.score }.prefix(420).map { $0 }
             var pool: [Candidate] = []
             let want = max(need + 4, need * 3)
@@ -585,6 +595,7 @@ public final class Director {
         func local(_ i: Int) -> Double {
             let c = C(i), s = slots[i]
             var v = -2.3 * c.score + 0.75 * abs(c.energy - s.energy)
+            if Self.odd(c.item, aspect) { v += s.dur < 1.1 ? 0.35 : 0.06; if i == N - 1 { v += 1.4 }; if i == 0, titled { v += 0.9 } }
             if c.isVideo { v += s.dur < 0.85 ? 0.7 : s.dur > 2 ? -0.22 : 0; if c.sound != nil, s.energy < 0.5, s.dur > 2 { v -= 0.35 }; if c.item.duration < s.dur + 0.4 { v += 1.5 } }
             else { v += s.dur > 4.2 ? (s.energy < 0.45 && c.score > 0.7 ? 0.1 : 0.45) : 0; if !c.burst.isEmpty, s.energy > 0.6, s.dur > 1.1 { v -= 0.25 } }
             if !c.mates.isEmpty { v += s.dur < 1.2 ? 1.2 : s.energy < 0.35 ? 0.6 : 0 }
@@ -608,6 +619,7 @@ public final class Director {
             if owner[i] == owner[i + 1], b.date < a.date { v += 0.35 + 0.8 * min(1, (a.date - b.date) / span[owner[i]] * 3) }
             if a.size == b.size { v += a.size == 2 ? 0.34 : 0.12 }
             if !a.mates.isEmpty, !b.mates.isEmpty { v += 1.5 }
+            if Self.odd(a.item, aspect), Self.odd(b.item, aspect) { v += 0.10 }
             v += max(0, abs(a.look.luma - b.look.luma) - 0.28) * 0.9
             // carry camera movement across the cut
             if a.isVideo, b.isVideo, abs(a.panX) > 0.12, abs(b.panX) > 0.12 { v += a.panX * b.panX < 0 ? 0.25 : -0.18 }
@@ -763,6 +775,8 @@ public final class Director {
                 log.append("\(piece.rawValue) at \(String(format: "%.1f", s.start))")
                 if i > 0, piece != .quad, s.first || s.drop { shot.transition = Transition(.flash, 0.6) }
                 story.since = 0; p.shots.append(shot); continue
+            } else if c.mates.isEmpty, Self.odd(c.item, p.aspect), owner[i] < evs.count, present(c, s, evs[owner[i]], &shot, used: &taken, m: m, aspect: p.aspect, index: i, titled: opens && brief.chapterTitles, q: q) {
+                log.append("\(ways.last!.rawValue) at \(String(format: "%.1f", s.start))")
             } else if !c.mates.isEmpty {
                 shot.layout = .trio
                 let three = [c.mates[0], c, c.mates[1]], T = m.beatPeriod
@@ -783,12 +797,12 @@ public final class Director {
                 shot.cells = [cell]
             }
             // --- sound
-            if brief.originalSound, c.isVideo, shot.layout == .full, let snd = c.sound, s.dur > 1.7, s.start - soundAt > 11, c.soundLevel > 0.07 {
+            if brief.originalSound, c.isVideo, shot.single, let snd = c.sound, s.dur > 1.7, s.start - soundAt > 11, c.soundLevel > 0.07 {
                 shot.sound = ["water", "birds"].contains(snd) ? 0.5 : 0.95
                 shot.cells[0].rateIn = 1; shot.cells[0].rateOut = 1
                 shot.cells[0].sourceIn = max(0.1, min(c.item.duration - s.dur - 0.2, c.at - s.dur * 0.45))
                 soundAt = s.start
-            } else if brief.originalSound, opens, c.isVideo, c.ambient, s.dur > 1.5, shot.layout == .full, shot.cells[0].rateIn == 1, shot.cells[0].rateOut == 1 {
+            } else if brief.originalSound, opens, c.isVideo, c.ambient, s.dur > 1.5, shot.single, shot.cells[0].rateIn == 1, shot.cells[0].rateOut == 1 {
                 shot.sound = 0.22        // a new place: for a moment you hear where you are
             }
             // --- transition into this shot
@@ -865,11 +879,7 @@ public final class Director {
         let hasFace = (c.look.faces.first?.area ?? 0) > 0.002
         // faces sit a little above the middle
         // and hair, hats and helmets stay in the picture (face boxes end at the forehead)
-        var cy0 = f.cy
-        if hasFace {
-            let fh = c.look.faces.filter { $0.area > c.look.faces[0].area * 0.3 }.map(\.h).max() ?? 0.1
-            cy0 = min(f.cy + 0.07 * h, f.y - 0.72 * fh + h / 2 * 0.94)
-        }
+        let cy0 = Self.aim(c.look, w, h).1
         let target = Framing(cx: f.cx, cy: cy0, zoom: 1)
         // exposure: pull towards a common middle without killing night scenes
         let l = c.look.luma
@@ -890,6 +900,7 @@ public final class Director {
             let used = cell.sourceTime(s.dur, s.dur) - cell.sourceIn
             let lead = cell.rateIn != cell.rateOut ? 0.62 : 0.4
             cell.sourceIn = max(0.05, min(d - used - 0.15, c.at - used * lead))
+            cell.path = path(c, A, from: cell.sourceIn, to: cell.sourceIn + used)
             return cell
         }
         let amount = min(0.16, 0.030 + 0.022 * s.dur)
@@ -942,7 +953,12 @@ public final class Director {
             x.delay = s.cells[s.hero].delay; x.parallax = 0; x.rateIn = 1; x.rateOut = 1; x.steady = false
             s.cells[s.hero] = x; s.tiles.removeAll { $0.item.id == m.id }; s.why = "you chose the main picture"
         } else {
-            s.cells = [x]; s.tiles = []; s.layout = .full; s.sound = 0; s.why = "you chose this one"; s.pop = nil; s.route = nil; s.mark = 0; s.dive = 0
+            s.cells = [x]; s.tiles = []; s.layout = .full; s.sound = 0; s.why = "you chose this one"; s.pop = nil; s.route = nil; s.mark = 0; s.dive = 0; s.stand = nil
+            // a picture that would lose its head is shown whole
+            if odd(m, p.aspect), brief.upright != .fill, !d.fills(c, p.aspect, from: x.sourceIn, to: x.sourceIn + s.duration) {
+                s.layout = .whole; s.stand = Stand(); s.cells[0].parallax = 0; s.cells[0].path = nil
+                s.cells[0].from = Framing(); s.cells[0].to = Framing(cx: 0.5, cy: 0.5, zoom: 1.035)
+            }
         }
         p.shots[i] = s
     }

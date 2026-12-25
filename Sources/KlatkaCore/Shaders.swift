@@ -467,6 +467,19 @@ fragment float4 blur(V in [[stage_in]], texture2d<float> a [[texture(0)]], const
     return float4(c / w, 1);
 }
 
+struct AmbientU { float4 window; /* left, top, right, bottom */ float4 a; /* aspect, brightness */ };
+
+// Around a picture that is shown whole: its own colours, darker towards the edges of the frame, with a soft shadow where the picture stands.
+fragment float4 ambient(V in [[stage_in]], texture2d<float> img [[texture(0)]], constant AmbientU &u [[buffer(0)]]) {
+    float3 c = img.sample(smc, in.uv).rgb;
+    float l = luma(c); c = max(mix(float3(l), c, 1.25), 0.0);
+    c *= u.a.y / (1 + 1.1 * l);
+    float2 d = max(max(u.window.xy - in.uv, in.uv - u.window.zw), 0.0) * float2(u.a.x, 1);
+    c *= 1 - 0.55 * exp(-length(d) * 16);
+    float2 q = in.uv - 0.5; c *= 1 - 0.42 * smoothstep(0.25, 0.85, length(q));
+    return float4(c, 0.5);
+}
+
 struct GradeU { float4 a; /* exposure, contrast, saturation, fade */ float4 sh; float4 hi; float4 fx; /* vignette, grain, halation, seed */ float4 size; /* w, h, fade-to-black, grain size */ };
 
 fragment float4 finish(V in [[stage_in]], texture2d<float> img [[texture(0)]], texture2d<float> glow [[texture(1)]], constant GradeU &u [[buffer(0)]]) {
