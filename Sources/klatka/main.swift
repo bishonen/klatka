@@ -169,7 +169,7 @@ do {
         // the free catalogue: --refresh loads the lists, --find words, --get fetches and listens
         let done = DispatchSemaphore(value: 0)
         let want = opt("get"), find = opt("find"), again = flag("refresh")
-        Task {
+        Task.detached {
             let all = again || Catalogue.saved().isEmpty ? await Catalogue.refresh() : Catalogue.saved()
             print("\(all.count) songs", Dictionary(grouping: all, by: \.artist).map { "\($0.key) \($0.value.count)" }.sorted())
             if let find { for t in all where (t.title + t.artist + t.about + t.moods.map(\.rawValue).joined()).localizedCaseInsensitiveContains(find) { print("\(t.artist) - \(t.title)  \(Int(t.seconds)) s  \(t.moods.map(\.rawValue)) \(t.about.prefix(90))") } }
