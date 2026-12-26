@@ -76,15 +76,43 @@ public enum Catalogue {
         return r.map(tidy)
     }
 
+    /// Songs on their way here. Listening to one and choosing it a moment later loads it once, not twice.
+    private actor Arriving {
+        private var tasks: [String: Task<URL, Error>] = [:]
+        /// The song in the temporary folder, which macOS clears by itself.
+        func song(_ t: Track) async throws -> URL {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("klatka-heard"), u = dir.appendingPathComponent(t.file)
+            if FileManager.default.fileExists(atPath: u.path) { return u }
+            let task = tasks[t.id] ?? Task {
+                let d = try await Catalogue.get(t.url)
+                // an error page is not a song
+                guard d.count > 200_000, d.starts(with: Data("ID3".utf8)) || (d[0] == 0xFF && d[1] & 0xE0 == 0xE0) else { throw KlatkaError("“\(t.title)” could not be loaded") }
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); try d.write(to: u, options: .atomic)
+                return u
+            }
+            tasks[t.id] = task; defer { tasks[t.id] = nil }
+            return try await task.value
+        }
+    }
+    private static let arriving = Arriving()
+
+    /// The bars of a song that isn't in the music folder. It has to come here for that: a stream only shows what was already played.
+    public static func bars(_ t: Track) async -> [Float]? {
+        guard let u = try? await arriving.song(t), let x = try? AudioFile.decode(u, rate: 8000, channels: 1).first, x.count > 8000 else { return nil }
+        return bars(stride(from: 0, to: x.count, by: 400).map { a in x[a..<min(x.count, a + 400)].reduce(0) { max($0, abs($1)) } })
+    }
+    /// 160 bars from however many values there are, the loudest is 1.
+    private static func bars(_ w: [Float]) -> [Float] {
+        let n = 160, b = (0..<n).map { k in w[min(w.count - 1, k * w.count / n)..<max(min(w.count, (k + 1) * w.count / n), min(w.count, k * w.count / n + 1))].max() ?? 0 }
+        let top = max(0.01, b.max() ?? 1); return b.map { ($0 / top * 100).rounded() / 100 }
+    }
+
     /// Fetches a song into the music folder and remembers whom to thank.
     public static func fetch(_ t: Track) async throws -> URL {
         let out = songs.appendingPathComponent(t.file)
         if !FileManager.default.fileExists(atPath: out.path) {
             try FileManager.default.createDirectory(at: songs, withIntermediateDirectories: true)
-            let d = try await get(t.url)
-            // an error page is not a song
-            guard d.count > 200_000, d.starts(with: Data("ID3".utf8)) || (d[0] == 0xFF && d[1] & 0xE0 == 0xE0) else { throw KlatkaError("“\(t.title)” could not be loaded") }
-            try d.write(to: out, options: .atomic)
+            try Data(contentsOf: await arriving.song(t)).write(to: out, options: .atomic)
         }
         var i = infos()[out.lastPathComponent] ?? SongInfo(); i.credit = t.credit; i.moods = t.moods; remember(out, i)
         return out
@@ -191,8 +219,7 @@ public enum Catalogue {
         guard let a = try? MusicAnalyzer.analyze(u), a.duration > 1 else { return nil }
         i.bpm = a.bpm; i.seconds = a.duration; i.steady = a.beatConfidence; i.valence = a.valence; i.energy = a.sections.reduce(0) { $0 + $1.energy * ($1.end - $1.start) } / a.duration
         i.best = max(0, min(a.duration * 0.8, a.drop - 4))
-        let n = 160, w = a.waveform; i.bars = (0..<n).map { k in let p = w[min(w.count - 1, k * w.count / n)..<max(min(w.count, (k + 1) * w.count / n), min(w.count, k * w.count / n + 1))]; return p.max() ?? 0 }
-        let top = max(0.01, i.bars.max() ?? 1); i.bars = i.bars.map { ($0 / top * 100).rounded() / 100 }
+        i.bars = bars(a.waveform)
         if i.moods.isEmpty { i.moods = i.steady > 0.5 ? (i.bpm > 112 ? [.happy, .groovy] : [.warm, .groovy]) : i.valence > 0 ? [.calm, .warm] : [.reflective, .dreamy] }
         remember(u, i); return i
     }

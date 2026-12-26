@@ -265,7 +265,7 @@ private struct Free: View {
                 ForEach(list) { t in row(t) }
                 if list.isEmpty { Text(model.listing ? "Loading the list…" : model.tracks.isEmpty ? "The list could not be loaded. Is this Mac online?" : "Nothing like that here").font(.system(size: 13)).foregroundStyle(Ink.faint).padding(.top, 60) }
             }.padding(.vertical, 6)
-        }
+        }.task(id: listener.url) { await model.hear(listener.url) }
     }
     private func row(_ t: Track) -> some View {
         let local = Catalogue.songs.appendingPathComponent(t.file), have = model.songs.contains { $0.lastPathComponent == t.file }
@@ -273,6 +273,8 @@ private struct Free: View {
         // the first seconds of a song rarely say what it is like
         let from: Double = have ? model.infos[t.file]?.best ?? 0 : t.seconds > 80 ? t.seconds * 0.22 : 0
         let length: String = on && listener.playing ? clock(listener.time) : t.seconds > 0 ? clock(t.seconds) : on && listener.length > 0 ? clock(listener.length) : ""
+        // level until the song has arrived
+        let known = have ? model.infos[t.file]?.bars ?? [] : [], bars = known.isEmpty ? model.heard[t.id] ?? Array(repeating: 0.32, count: 160) : known
         return HStack(spacing: 14) {
             Hear(on: on && listener.playing, loading: on && listener.loading, failed: u != nil && listener.failed == u) { if let u { listener.toggle(u, from: from, length: t.seconds) } }
             VStack(alignment: .leading, spacing: 2) {
@@ -280,7 +282,7 @@ private struct Free: View {
                 Text(t.artist).font(.system(size: 11.5)).foregroundStyle(Ink.dim).lineLimit(1)
             }.frame(width: 216, alignment: .leading)
             Group {
-                if on, listener.length > 0 { Wave(bars: have ? model.infos[t.file]?.bars ?? [] : Array(repeating: 0.32, count: 160), at: listener.time / listener.length) { x in if let u { listener.play(u, from: x * listener.length, length: listener.length) } }.frame(height: 30) }
+                if on, listener.length > 0 { Wave(bars: bars, at: listener.time / listener.length) { x in if let u { listener.play(u, from: x * listener.length, length: listener.length) } }.frame(height: 30) }
                 else { Text(t.about.isEmpty ? t.moods.map(\.title).joined(separator: ", ") : t.about).font(.system(size: 11.5)).foregroundStyle(Ink.dim).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading) }
             }
             VStack(alignment: .trailing, spacing: 2) {

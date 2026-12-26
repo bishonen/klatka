@@ -194,6 +194,9 @@ import KlatkaCore
                 for a in ["Scott Buckley", "Kevin MacLeod", "Broke For Free"] { if let t = m.tracks.first(where: { $0.artist == a }) {
                     let w = Date(); m.listener.play(URL(string: t.url)!, from: 40); await until(15) { m.listener.time > 40.4 && !m.listener.loading }
                     check("listening from the web: \(a), after \(String(format: "%.1f", -w.timeIntervalSinceNow)) s", m.listener.time > 40.4) } }
+                if let t = m.tracks.first(where: { t in t.artist == "Dan-O" && !m.songs.contains { $0.lastPathComponent == t.file } }) {
+                    let u = URL(string: t.url)!; m.listener.play(u, from: 40); await m.hear(u)
+                    check("the bars of a song from the web (\(Set(m.heard[t.id] ?? []).count) heights)", m.heard[t.id]?.count == 160 && Set(m.heard[t.id]!).count > 10) }
                 m.listener.stop()
                 if let mat = m.project!.material ?? Optional(KlatkaCore.Material(from: 1735084800, to: 1765670400)) {
                     m.nudge { $0.material = mat }; let file = m.filmURL, other = m.songs.first { $0.path != m.project!.musicPath && (m.infos[$0.lastPathComponent]?.seconds ?? 999) < 200 }!

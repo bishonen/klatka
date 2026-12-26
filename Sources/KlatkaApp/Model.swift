@@ -64,6 +64,8 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     @Published var infos: [String: SongInfo] = [:]
     /// Free music that could be fetched.
     @Published var tracks: [Track] = []
+    /// The bars of songs from the web that someone listened to, by address.
+    @Published var heard: [String: [Float]] = [:]
     @Published var listing = false
     @Published var fetching: Set<String> = []
     /// The music browser is open, for the next film or for the one on screen.
@@ -218,6 +220,12 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
         var by = Dictionary(grouping: l, by: \.artist).mapValues { $0[...] }, r: [Track] = []; let names = by.keys.sorted()
         while r.count < l.count { for n in names { if let t = by[n]?.popFirst() { r.append(t) } } }
         return r
+    }
+    /// Someone listens to a song from the web: get its bars, unless they only skip through the list.
+    func hear(_ u: URL?) async {
+        guard let u, !u.isFileURL, let t = tracks.first(where: { URL(string: $0.url) == u }), heard[t.id] == nil else { return }
+        try? await Task.sleep(for: .seconds(1.5)); guard !Task.isCancelled, listener.url == u else { return }
+        if let b = await Task.detached(priority: .utility, operation: { await Catalogue.bars(t) }).value { heard[t.id] = b }
     }
     func fetch(_ t: Track, use: Bool) {
         guard fetching.insert(t.id).inserted else { return }
