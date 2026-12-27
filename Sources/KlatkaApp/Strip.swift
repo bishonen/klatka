@@ -29,6 +29,7 @@ extension Shot {
         if sound > 0 { f.append("speaker.wave.2.fill") }
         if ![ShotLayout.full, .duo, .trio, .whole].contains(layout) { f.append(layout.icon) }
         if pop != nil { f.append("person.and.background.dotted") }
+        if run != nil { f.append("forward.frame.fill") }
         if cells[0].play != .forward { f.append(cells[0].play.icon) }
         return f
     }
@@ -39,8 +40,8 @@ extension Play { var icon: String { switch self { case .forward: "arrow.right"; 
 enum Carry {
     static func item(_ m: MediaItem) -> String { "klatka-item:" + m.id }
     static func shot(_ i: Int) -> String { "klatka-shot:\(i)" }
-    static func item(in s: String) -> String? { s.hasPrefix("klatka-item:") ? String(s.dropFirst(10)) : nil }
-    static func shot(in s: String) -> Int? { s.hasPrefix("klatka-shot:") ? Int(s.dropFirst(10)) : nil }
+    static func item(in s: String) -> String? { s.hasPrefix("klatka-item:") ? String(s.dropFirst("klatka-item:".count)) : nil }
+    static func shot(in s: String) -> Int? { s.hasPrefix("klatka-shot:") ? Int(s.dropFirst("klatka-shot:".count)) : nil }
 }
 
 struct Strip: NSViewRepresentable {
@@ -69,8 +70,8 @@ final class StripView: NSView {
     private var bag = Set<AnyCancellable>()
 
     enum Hit: Equatable { case time, cut(Int), badge(Int), shot(Int), title(UUID, Int), chapter(Int), none }
-    private enum Drag { case scrub, cut(Int, marked: Bool), slip(Int, from: Double, marked: Bool), shot(Int, moved: Bool), title(UUID, Int, Title, marked: Bool) }
-    private var hover = Hit.none, drag: Drag?, downX = 0.0
+    private enum Drag { case scrub, cut(Int, marked: Bool, left: Bool), slip(Int, from: Double, marked: Bool), shot(Int, moved: Bool), title(UUID, Int, Title, marked: Bool) }
+    private var hover = Hit.none, drag: Drag?, downX = 0.0, plain = false
     private var dropAt: (shot: Int, side: Int)?         // -1 before, 0 instead of, 1 after
     private var carrying: (from: Int, to: Int, x: Double)?
 
@@ -197,6 +198,12 @@ final class StripView: NSView {
             Self.amber.setFill(); NSRect(x: at - 1.5, y: stripY - 3, width: 3, height: stripH + 6).fill()
             if let i = Thumbs.shared.cached(p.shots[c.from].cells[0].item, at: time(p.shots[c.from], 0.4)) { g.saveGState(); g.setAlpha(0.8); picture(g, i, NSRect(x: c.x - 48, y: stripY + stripH / 2 - 32, width: 96, height: 64), focus: (0.5, 0.5)); g.restoreGState() }
         }
+        // the time a shot gives up while its end is being dragged: a new picture will go there
+        if case .cut(let i, true, let left) = drag, let z = model.trim, !plain, left ? z.now < z.was : z.now > z.was, model.fills(p, next: left ? i : i - 1, gap: abs(z.now - z.was)) {
+            let r = NSRect(x: x(min(z.was, z.now)) + 1, y: stripY, width: abs(z.now - z.was) * scale - 2, height: stripH), b = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
+            NSColor(Ink.base).setFill(); b.fill(); Self.amber.withAlphaComponent(0.22).setFill(); b.fill(); Self.amber.setStroke(); b.lineWidth = 1.5; b.setLineDash([5, 4], count: 2, phase: 0); b.stroke()
+            put("plus", min(16, max(8, r.width * 0.3)), Self.amber, NSPoint(x: r.midX, y: r.midY))
+        }
         // --- song
         if let m = p.music { song(m, p, t0, t1) }
     }
@@ -235,13 +242,14 @@ final class StripView: NSView {
         if let d = dropAt, d.shot == i {
             Self.amber.withAlphaComponent(0.45).setFill(); (d.side == 0 ? r : NSRect(x: d.side < 0 ? r.minX : r.midX, y: r.minY, width: r.width / 2, height: r.height)).fill()
         }
+        if !model.shows(s) { NSColor(Ink.base).withAlphaComponent(0.78).setFill(); r.fill() }
         if case .shot(let h) = hover, h == i, !on { NSColor.white.withAlphaComponent(0.07).setFill(); r.fill() }
         if let c = carrying, c.from == i { NSColor.black.withAlphaComponent(0.55).setFill(); r.fill() }
         g.restoreGState()
         if on { Self.amber.setStroke(); let b = NSBezierPath(roundedRect: r.insetBy(dx: 1, dy: 1), xRadius: 4, yRadius: 4); b.lineWidth = 2.5; b.stroke() }
         guard i > 0 else { return }
         // the cut: a handle when the mouse is there, a sign when it is more than a cut
-        let active: Bool = { if case .cut(let k) = hover, k == i { return true }; if case .cut(let k, _) = drag, k == i { return true }; return false }()
+        let active: Bool = { if case .cut(let k) = hover, k == i { return true }; if case .cut(let k, _, _) = drag, k == i { return true }; return false }()
         if active { Self.amber.setFill(); NSBezierPath(roundedRect: NSRect(x: x(s.start) - 2, y: stripY - 2, width: 4, height: stripH + 4), xRadius: 2, yRadius: 2).fill() }
         if s.transition.kind != .cut || hover == .badge(i) || active {
             let c = badge(i, s), big = hover == .badge(i)
@@ -324,7 +332,7 @@ final class StripView: NSView {
         switch h {
         case .badge(let i): toolTip = p.shots[i].transition.kind.title + ": " + p.shots[i].transition.kind.hint.lowercased()
         case .shot(let i): toolTip = p.shots[i].why.isEmpty ? nil : "\(i + 1): " + p.shots[i].why
-        case .cut: toolTip = "Drag to move the cut, ⌥ to ignore the beat"
+        case .cut: toolTip = model.filling ? "Take a shot by its end and make it shorter: a new picture fills the time. ⇧ lets the neighbour get longer instead, ⌥ ignores the beat" : "Drag to move the cut, ⌥ to ignore the beat"
         default: toolTip = nil
         }
     }
@@ -337,7 +345,7 @@ final class StripView: NSView {
         case .time, .none: drag = .scrub; model.player.seek(t(q.x))
         case .chapter(let k): drag = .scrub; model.player.seek(p.chapters[k].from)
         case .badge(let i): menu(transitions: i).popUp(positioning: nil, at: NSPoint(x: q.x - 10, y: q.y + 14), in: self)
-        case .cut(let i): drag = .cut(i, marked: false)
+        case .cut(let i): drag = .cut(i, marked: false, left: q.x < x(p.shots[i].start)); plain = m.contains(.shift)
         case .title(let id, let side):
             model.titleID = id
             if let ti = p.titles.first(where: { $0.id == id }) { drag = .title(id, side, ti, marked: false); if !model.player.playing, !(ti.start...ti.end).contains(model.player.now) { model.player.seek(ti.start + min(1.6, ti.duration * 0.6)) } }
@@ -353,8 +361,9 @@ final class StripView: NSView {
         if abs(q.x - downX) > 3 { autoscroll(with: e) }
         switch drag {
         case .scrub: model.player.seek(t(q.x))
-        case .cut(let i, let marked):
-            if !marked { guard abs(q.x - downX) > 2 else { return }; model.player.pause(); model.mark(); model.trim = .init(slip: false, shot: i, was: p.shots[i].start, now: p.shots[i].start, beat: true); drag = .cut(i, marked: true) }
+        case .cut(let i, let marked, let left):
+            if !marked { guard abs(q.x - downX) > 2 else { return }; model.player.pause(); model.mark(); model.trim = .init(slip: false, shot: i, was: p.shots[i].start, now: p.shots[i].start, beat: true); drag = .cut(i, marked: true, left: left) }
+            plain = e.modifierFlags.contains(.shift)
             model.moveCut(i, to: t(q.x), free: e.modifierFlags.contains(.option))
         case .slip(let i, let from, let marked):
             if !marked { guard abs(q.x - downX) > 2 else { return }; model.player.pause(); model.mark(); model.trim = .init(slip: true, shot: i, was: from, now: from, beat: false); drag = .slip(i, from: from, marked: true) }
@@ -381,9 +390,9 @@ final class StripView: NSView {
     override func mouseUp(with e: NSEvent) {
         let d = drag; drag = nil; NSCursor.arrow.set()
         switch d {
-        case .cut(_, let marked) where marked: let at = model.trim?.now; model.trim = nil; if let at { model.player.seek(at) }; model.fetchOriginals()
+        case .cut(let i, let marked, let left) where marked: let at = model.trim?.now; model.trim = nil; model.settleCut(i, left: left, plain: e.modifierFlags.contains(.shift)); if let at { model.player.seek(at) }; model.fetchOriginals()
         case .slip(_, _, let marked) where marked: model.trim = nil; model.fetchOriginals()
-        case .cut(let i, _): model.select(i); model.player.seek(model.project?.shots[i].start ?? 0)
+        case .cut(let i, _, _): model.select(i); model.player.seek(model.project?.shots[i].start ?? 0)
         case .shot(let i, let moved):
             if moved, let c = carrying { if e.modifierFlags.contains(.option) { model.exchange(c.from, c.to) } else { model.moveShot(c.from, to: c.to) } }
             else { model.select(i); if !model.player.playing { model.player.seek(t(downX)) } }
@@ -430,6 +439,15 @@ final class StripView: NSView {
         case .shot(let i):
             if !model.chosen.contains(i) { model.select(i) }
             let many = model.chosen.count > 1, s = p.shots[i]
+            if !many {
+                if s.layout != .letters { add(m, "Replace With…", "square.grid.3x3") { [model] in model.replacing = i } }
+                if i < p.shots.count - 1 { add(m, "Add a Picture After It", "plus.rectangle") { [model] in model.add(after: i) } }
+                if s.film, s.single, i < p.shots.count - 1 {
+                    let j = NSMenu(), n = s.run == nil ? 1 : Director.pieces(p, of: i).count
+                    for k in 1...6 { add(j, k == 1 ? "Off" : "\(k) Pieces", on: n == k) { [model] in model.leap(i, k) } }
+                    let t = NSMenuItem(title: "Jump Cuts", action: nil, keyEquivalent: ""); t.image = NSImage(systemSymbolName: "forward.frame", accessibilityDescription: nil); t.submenu = j; m.addItem(t)
+                }
+            }
             if !many { add(m, "Try the Next Picture", "arrow.triangle.2.circlepath") { [model] in model.next(i) }; add(m, "Split Here", "scissors") { [model] in model.split(at: self.t(q.x)) }; add(m, "Add a Title Here", "textformat") { [model] in model.addTitle(at: s.start) }; m.addItem(.separator()) }
             add(m, s.locked ? "Unlock" : many ? "Lock \(model.chosen.count) Shots" : "Lock", s.locked ? "lock.open" : "lock") { [model] in let v = !s.locked; model.each { $0.locked = v } }
             if i > 0 { let t = NSMenuItem(title: "Comes In With", action: nil, keyEquivalent: ""); t.image = NSImage(systemSymbolName: "square.stack.3d.forward.dottedline", accessibilityDescription: nil); t.submenu = menu(transitions: i); m.addItem(t) }

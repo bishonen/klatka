@@ -15,13 +15,18 @@ It runs entirely on your Mac. No picture is uploaded, and there is no account or
 - **Finds the occasions.** Trips, birthdays and days at the beach appear as suggestions, taken from dates, places, folder names and what the pictures show. Click one, or choose dates and folders yourself.
 - **Picks the shots.** Screenshots, blurry pictures and near duplicates stay out, and so does anything too private to show around. You can always add a picture or lock it.
 - **Listens to the song.** Cuts fall on beats, chapters begin where the music changes, and the biggest moment waits for the drop.
+- **Makes the most of videos.** A long clip can appear several times, each time with another part of it. Some are cut on the beat and jump a few seconds ahead with every cut. A slider says whether a film should be mostly photos or mostly videos.
 - **Works with depth.** Photos get a slow camera move with real layers. Titles can stand behind people, and somebody can step out of the picture.
 - **Knows what to do with upright videos.** In a wide film they aren't just cropped. Some stand whole in front of their own blurred light, some pull back or go in on a face, two or three stand side by side, and a crop follows whoever moves. They fill the frame only if nobody gets cut off.
 - **Keeps good sound.** Laughter and singing from your videos stay in the film, and the music makes room for them.
 
 ![Twelve moments from the same film](docs/film.jpg)
 
-You can edit everything on a timeline or a storyboard: trim, swap, reorder, slow down, reframe, retitle. "Another version" cuts the same material differently and keeps what you locked. Films export as HEVC in 480p, 720p, 1080p, 1440p or 4K with 24, 25, 30, 50 or 60 frames per second, in 16:9, 9:16, 1:1 or 4:5.
+You can edit everything on a timeline or a storyboard: trim, swap, reorder, slow down, reframe, retitle. For every shot Klatka sorts all of your material by how well it fits there, and you can filter it by photos and videos. When you make a shot shorter, a new picture takes the time that becomes free, or the next shot gets longer if you prefer that. Seven beginnings and four endings can be tried on a finished film with a click, and the rest of it stays as it is.
+
+The storyboard shows the film as cards under a small player and a strip with the song, the photos and the videos. There you can look at only the photos or only the videos, replace or lock a whole chapter, or move it to another place.
+
+"Another version" cuts the same material differently and keeps what you locked. Films export as HEVC in 480p, 720p, 1080p, 1440p or 4K with 24, 25, 30, 50 or 60 frames per second, in 16:9, 9:16, 1:1 or 4:5.
 
 About a thousand free songs are built in as a list, by Scott Buckley, Kevin MacLeod and artists on the Internet Archive. You can listen before you choose, and your own files work too.
 
@@ -46,7 +51,9 @@ There is no download yet, so you build the app yourself. The Command Line Tools 
     git clone https://github.com/bishonen/klatka.git
     cd klatka
     ./scripts/build-app.sh
-    open Klatka.app
+    open -a Klatka
+
+The script puts the app into your Applications folder, so Spotlight and Raycast find it. Run it again after an update, with Klatka closed. `./scripts/build-app.sh some/folder` builds it somewhere else.
 
 The first build also compiles ffmpeg, which takes about two minutes. When Klatka starts, it asks where your photos are and downloads its models (about 1.4 GB, once).
 
@@ -75,25 +82,27 @@ Most joins are plain cuts. The rest follow from movement and mood. [`Pieces.swif
 
 ## Command line
 
-The app contains a tool that does the same without a window: `Klatka.app/Contents/Helpers/klatka`.
+The app contains a tool that does the same without a window: `/Applications/Klatka.app/Contents/Helpers/klatka`.
 
     klatka places                                          # your folders; "klatka places use 2" opens the second
     klatka index                                           # reads what is new
     klatka analyze --from 2026-05-01 --to 2026-05-31
     klatka make    --from 2026-05-01 --to 2026-05-31 --title "West Coast" --music song.mp3 --length 75 --out a.klatka
+    klatka change  --project a.klatka --opening trace --ending prints --out b.klatka
     klatka sheet   --project a.klatka --out sheet.jpg      # one frame per shot
     klatka render  --project a.klatka --out a.mp4 --height 720 --fps 30
     klatka doctor                                          # says what is missing
 
-`klatka help` lists the rest. Some options for `make`: `--opening letters|behind|simple`, `--design classic|modern|editorial|quiet`, `--ending rewind|prints`, `--flair 0…1`, `--upright auto|whole|fill`, `--size 1080x1920`, `--seed 3`.
+`klatka help` lists the rest. Some options for `make`: `--opening letters|behind|simple`, `--design classic|modern|editorial|quiet`, `--ending rewind|prints`, `--flair 0…1`, `--video 0…1` (how much of the film should be video), `--upright auto|whole|fill`, `--size 1080x1920`, `--seed 3`.
 
 ## Checks
 
 These drive the real app with a copy of a film, and leave your films alone.
 
-    K=Klatka.app/Contents/MacOS/Klatka
+    K=/Applications/Klatka.app/Contents/MacOS/Klatka
     $K --open a.klatka --exercise            # every edit, films, playback
     $K --open a.klatka --mouse --exercise    # gestures on the timeline, keys
+    $K --open a.klatka --remake --exercise   # beginnings, endings, lengths, jump cuts, other pictures, chapters
     $K --open a.klatka --again --exercise    # cutting the same film again
     $K --open a.klatka --tricks --exercise   # panels, prints, time, music browser
     $K --open a.klatka --upright --exercise  # the ways an upright picture can be shown

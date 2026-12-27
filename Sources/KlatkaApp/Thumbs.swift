@@ -88,14 +88,22 @@ struct Thumb: View {
 /// A thumbnail that runs through its video while the mouse moves over it.
 struct SkimThumb: View {
     let item: MediaItem
+    /// The second it shows while nobody points at it.
+    var start: Double? = nil
+    /// Called with the second under the mouse.
+    var pick: ((Double?) -> Void)? = nil
     @State private var at: Double?
     @State private var width = 100.0
     var body: some View {
-        Thumb(item: item, at: at).background { GeometryReader { g in Color.clear.onAppear { width = g.size.width } } }.contentShape(.rect)
+        let t = Thumb(item: item, at: at ?? start).background { GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { width = $1 } } }.contentShape(.rect)
+            .overlay(alignment: .bottomLeading) { if let at, pick != nil { Text(clock(at)).font(Ink.edge(9)).foregroundStyle(.black).padding(.horizontal, 4).padding(.vertical, 2).background(Ink.amber).clipShape(.rect(cornerRadius: 3)).padding(3).allowsHitTesting(false) } }
             .onContinuousHover { h in
                 guard item.kind == .video else { return }
-                if case .active(let q) = h { let k = (max(0, min(0.999, q.x / max(1, width))) * 8).rounded(.down); at = item.duration * (k + 0.5) / 8 } else { at = nil }
+                // long clips in finer steps, so every moment can be reached
+                let n = min(24, max(8, (item.duration / 2).rounded()))
+                if case .active(let q) = h { let k = (max(0, min(0.999, q.x / max(1, width))) * n).rounded(.down); at = item.duration * (k + 0.5) / n } else { at = nil }
             }
+        if let pick { t.onTapGesture { pick(at ?? start) } } else { t }
     }
 }
 

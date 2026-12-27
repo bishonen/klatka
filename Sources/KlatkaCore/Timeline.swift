@@ -218,11 +218,13 @@ public struct Shot: Codable, Identifiable, Hashable, Sendable {
     public var pop: Double?
     public var route: Route?
     public var stand: Stand?
+    /// Shots with the same mark are pieces of one clip that jumps ahead on the beat.
+    public var run: UUID?
     /// One picture has the frame to itself.
     public var single: Bool { layout == .full || layout == .whole }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        mark = c.or(.mark, 0); dive = c.or(.dive, 0); pop = c.or(.pop, nil); route = c.or(.route, nil); stand = c.or(.stand, nil)
+        mark = c.or(.mark, 0); dive = c.or(.dive, 0); pop = c.or(.pop, nil); route = c.or(.route, nil); stand = c.or(.stand, nil); run = c.or(.run, nil)
         id = c.or(.id, UUID()); start = try c.decode(Double.self, forKey: .start); duration = try c.decode(Double.self, forKey: .duration)
         layout = c.or(.layout, .full); cells = try c.decode([Cell].self, forKey: .cells); transition = c.or(.transition, Transition()); ease = c.or(.ease, .drift)
         pulses = c.or(.pulses, []); sound = c.or(.sound, 0); chapter = c.or(.chapter, 0); why = c.or(.why, ""); locked = c.or(.locked, false); tiles = c.or(.tiles, [])

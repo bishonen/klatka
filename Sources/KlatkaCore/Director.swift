@@ -39,6 +39,8 @@ public struct Brief: Codable, Sendable, Equatable {
     public var numbers = true
     /// Upright pictures in a wide film, and the other way round.
     public var upright = Upright.auto
+    /// How much of the film should be moving pictures, 0…1, as far as there are any. Also how freely one clip is used several times.
+    public var video = 0.6
     public init() {}
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self); let z = Brief()
@@ -46,7 +48,7 @@ public struct Brief: Codable, Sendable, Equatable {
         length = c.or(.length, nil); look = c.or(.look, z.look); pace = c.or(.pace, z.pace); seed = c.or(.seed, z.seed); language = c.or(.language, z.language)
         chapterTitles = c.or(.chapterTitles, true); originalSound = c.or(.originalSound, true); must = c.or(.must, []); never = c.or(.never, [])
         design = c.or(.design, z.design); opening = c.or(.opening, z.opening); wall = c.or(.wall, true); effects = c.or(.effects, z.effects)
-        flair = c.or(.flair, z.flair); ending = c.or(.ending, z.ending); numbers = c.or(.numbers, z.numbers); upright = c.or(.upright, z.upright)
+        flair = c.or(.flair, z.flair); ending = c.or(.ending, z.ending); numbers = c.or(.numbers, z.numbers); upright = c.or(.upright, z.upright); video = c.or(.video, z.video)
     }
 }
 
@@ -87,6 +89,8 @@ public struct Candidate: Sendable {
     public var mates: [Candidate] = []
     /// Video: everything that was seen in it, second by second.
     public var around: [VideoMoment] = []
+    /// Video: seconds that must not be shown, because they are private or show nothing.
+    public var shun: [Double] = []
     public var isVideo: Bool { item.kind == .video }
     /// 0 wide, 1 medium, 2 close
     var size: Int { let a = look.faces.first?.area ?? 0; return a > 0.035 ? 2 : a > 0.0035 || (look.people > 0 && look.focus.h > 0.3) ? 1 : 0 }
@@ -102,7 +106,7 @@ public struct Event: Sendable {
 public final class Director {
     public let brief: Brief
     var rng: SeededRNG
-    public private(set) var log: [String] = []
+    public internal(set) var log: [String] = []
 
     /// How upright pictures were shown so far, and on which side. They have dice of their own, so films without any stay as they were.
     var ways: [Way] = [], lastSide = -1.0, looks: SeededRNG
@@ -142,10 +146,14 @@ public final class Director {
         func isJunk(_ v: [Float]) -> Bool { gap(v, junk, decent) > 0.0063 }
         /// Nothing for a film that other people see.
         func isPrivate(_ v: [Float]) -> Bool { gap(v, intimate, decent) > 0.010 }
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var kept: Axes?
+        /// The same words every time, so they are asked only once.
+        static var shared: Axes { lock.lock(); defer { lock.unlock() }; if let k = kept { return k }; let a = Axes(); if a.whole { kept = a }; return a }
     }
 
     public func candidates(_ items: [MediaItem], _ an: [String: (Analysis, [Float])]) -> [Candidate] {
-        let ax = Axes()
+        let ax = Axes.shared, share = min(1, max(0, brief.video))
         guard ax.whole else { return [] }
         var out: [Candidate] = []
         let lock = NSLock()
@@ -160,10 +168,12 @@ public final class Director {
             } else if m.duration >= 1.2, !a.moments.isEmpty {
                 let dim = Sight.size
                 var all: [Candidate] = []
+                let embs = a.moments.indices.map { k in e.count >= (k + 1) * dim ? Array(e[k * dim..<(k + 1) * dim]) : [] }
+                let shun = zip(a.moments, embs).filter { !$1.isEmpty && (ax.isPrivate($1) || ax.isJunk($1)) }.map(\.0.time)
                 for (k, v) in a.moments.enumerated() {
-                    let emb = e.count >= (k + 1) * dim ? Array(e[k * dim..<(k + 1) * dim]) : []
+                    let emb = embs[k]
                     var c = Candidate(item: m, look: v.look, emb: emb, date: m.date + v.time)
-                    c.around = a.moments; c.at = v.time; c.motion = v.motion; c.shake = v.shake; c.panX = v.panX
+                    c.around = a.moments; c.shun = shun; c.at = v.time; c.motion = v.motion; c.shake = v.shake; c.panX = v.panX
                     let want = ["laughter": 0.34, "singing": 0.26, "cheering": 0.22, "shout": 0.12, "speech": 0.10, "water": 0.08, "birds": 0.05]
                     if let s = v.sounds.filter({ want[$0.key] != nil }).max(by: { $0.value * want[$0.key]! < $1.value * want[$1.key]! }), v.loudness > -48, (v.sounds["wind"] ?? 0) < 0.6, (v.sounds["music"] ?? 0) < (["speech", "laughter"].contains(s.key) ? 0.3 : 0.2) { c.sound = s.key; c.soundLevel = s.value * want[s.key]! }
                     c.ambient = v.loudness > -46 && (v.sounds["wind"] ?? 0) < 0.35 && (v.sounds["music"] ?? 0) < 0.15
@@ -171,8 +181,8 @@ public final class Director {
                 }
                 // the best seconds, a few seconds apart
                 all.sort { $0.score > $1.score }
-                let cap = max(1, min(6, Int(m.duration / 9) + 1))
-                for c in all where mine.count < cap { if mine.allSatisfy({ abs($0.at - c.at) > 5 }) { mine.append(c) } }
+                let cap = max(1, min(6 + Int(14 * share), Int(m.duration / (9 - 7 * share)) + 1)), apart = 5 - 2 * share
+                for c in all where mine.count < cap { if mine.allSatisfy({ abs($0.at - c.at) > apart }) { mine.append(c) } }
             }
             lock.lock(); out += mine; lock.unlock()
         }
@@ -296,6 +306,8 @@ public final class Director {
             evs[i].weight = pow(s.prefix(40).reduce(0, +), 0.6) * (0.6 + 0.4 * (s.prefix(5).reduce(0, +) / Double(max(1, min(5, s.count)))))
             // a day someone made and named a folder for is a day that mattered
             if folderName(evs[i]) != nil { evs[i].weight *= 1.4 }
+            // and one that was filmed has more to show
+            evs[i].weight *= 1 + brief.video * min(1, Double(evs[i].cands.filter(\.isVideo).count) / 10)
         }
         if evs.count > wanted {
             // the strongest ones, but don't let one month swallow the film
@@ -578,6 +590,9 @@ public final class Director {
                 let more = rest.filter { r in r.size == 0 && r.score > 0.3 && pool.allSatisfy { Sight.alike($0.emb, r.emb) < 0.88 } }.prefix(need0 - have)
                 pool += more
             }
+            // and enough that moves
+            let films = Int((Double(need) * brief.video * 1.6).rounded(.up)) - pool.filter(\.isVideo).count
+            if films > 0 { let ids = Set(pool.map { $0.item.id + "\($0.at)" }); pool += rest.filter { $0.isVideo && !ids.contains($0.item.id + "\($0.at)") }.prefix(films) }
             pools.append(pool)
         }
         // opening and ending
@@ -642,6 +657,12 @@ public final class Director {
             return v
         }
         func around(_ i: Int) -> Double { local(i) + pair(i - 1) + pair(i) + wider(i) + wider(i - 2) + wider(i - 3) }
+        // how much of each chapter moves; chapters with videos make up a little for those without
+        let long = ev.indices.map { k in max(0.1, (0..<N).filter { owner[$0] == k }.map { slots[$0].dur }.reduce(0, +)) }, much = ev.indices.map { k in Double(owner.filter { $0 == k }.count) }
+        let moving = ev.indices.filter { k in pools[k].contains(where: \.isVideo) }.map { long[$0] }.reduce(0, +), whole = long.reduce(0, +)
+        let goal = brief.video <= 0.01 || moving <= 0 ? 0 : min(max(0.85, brief.video), brief.video * (1 + 0.5 * (whole / moving - 1)))
+        var film = ev.indices.map { k in (0..<N).filter { owner[$0] == k && C($0).isVideo }.map { slots[$0].dur }.reduce(0, +) }
+        func lack(_ k: Int, _ t: Double) -> Double { let s = t / long[k]; return 1.5 * much[k] * (max(0, goal - s) + 0.7 * max(0, s - goal - 0.12)) }
         let iters = 9000 + N * 700
         for it in 0..<iters {
             let temp = 0.5 * pow(0.004, Double(it) / Double(iters))
@@ -650,14 +671,17 @@ public final class Director {
                 let j = Int(rng.next() % UInt64(N))
                 guard i != j, owner[j] == k else { continue }
                 let a = around(i) + around(j); pick.swapAt(i, j)
-                let d = around(i) + around(j) - a
-                if d > 0, rng.unit() > exp(-d / temp) { pick.swapAt(i, j) }
+                // both lie in the same chapter: only how long they last can change its share
+                let t = film[k] + (C(i).isVideo == C(j).isVideo ? 0 : (slots[i].dur - slots[j].dur) * (C(i).isVideo ? 1 : -1))
+                let d = around(i) + around(j) - a + lack(k, t) - lack(k, film[k])
+                if d > 0, rng.unit() > exp(-d / temp) { pick.swapAt(i, j) } else { film[k] = t }
             } else {
                 let q = Int(rng.next() % UInt64(max(1, pools[k].count)))
                 guard pools[k].count > 0, !usedIn[k][q] else { continue }
-                let a = around(i), old = pick[i]; pick[i] = q
-                let d = around(i) - a
-                if d > 0, rng.unit() > exp(-d / temp) { pick[i] = old } else { if !short[k] { usedIn[k][old] = false }; usedIn[k][q] = true }
+                let a = around(i), old = pick[i], was = C(i).isVideo; pick[i] = q
+                let t = film[k] + (C(i).isVideo == was ? 0 : was ? -slots[i].dur : slots[i].dur)
+                let d = around(i) - a + lack(k, t) - lack(k, film[k])
+                if d > 0, rng.unit() > exp(-d / temp) { pick[i] = old } else { film[k] = t; if !short[k] { usedIn[k][old] = false }; usedIn[k][q] = true }
             }
         }
         bench = pools.enumerated().map { k, p in p.indices.filter { !usedIn[k][$0] }.map { p[$0].item } }
@@ -682,7 +706,7 @@ public final class Director {
         let m = MusicFitter.apply(p.musicEdits, to: src)
         p.music = m
         for i in items { let s = folderSpan[i.folder] ?? (i.date, i.date); folderSpan[i.folder] = (min(s.0, i.date), max(s.1, i.date)) }
-        guard Axes().whole else { throw KlatkaError("The models that look at the pictures can't be read. Run the setup again, it loads what is missing.") }
+        guard Axes.shared.whole else { throw KlatkaError("The models that look at the pictures can't be read. Run the setup again, it loads what is missing.") }
         let all = candidates(items, analyses)
         log.append("\(items.count) items → \(all.count) worth considering")
         guard all.count >= 6 else { throw KlatkaError("Too little material: \(all.count) usable pictures. Pick a longer period or more folders.") }
@@ -750,9 +774,10 @@ public final class Director {
             for i in 0..<nIntro { owner[i] = evs.count - 1 }
         }
         homeAt = Self.livingAt(all)
-        let pieces = stage(&slots, &owner, evs, m, faces: &faces, openAt: openAt, nIntro: nIntro, tail: wall ? 1 : 2, aspect: p.aspect)
+        var pieces = stage(&slots, &owner, evs, m, faces: &faces, openAt: openAt, nIntro: nIntro, tail: wall ? 1 : 2, aspect: p.aspect)
         var chosen = cast(slots, evs, owner: owner, aspect: p.aspect, titled: nIntro == 0 && !brief.title.isEmpty)
         if let f = faces { for (k, c) in f.who.enumerated() { chosen[f.at + k] = c } }
+        let leaps = leaps(&slots, &owner, &chosen, &pieces, &faces, m, from: max(nIntro, (openAt ?? -1) + 1) + 1, tail: wall ? 1 : 2, aspect: p.aspect)
         p.bench = bench; p.design = brief.design; p.effects = brief.effects; p.language = brief.language
         var taken = Set(chosen.flatMap { [$0.item.id] + $0.mates.map(\.item.id) })
         // --- build shots
@@ -771,6 +796,9 @@ public final class Director {
                 shot.cells = [portrait(c, step: i - f.at, of: f.who.count, aspect: p.aspect)]; shot.ease = .drift
                 shot.why = "faces of the year: same place, same size, another day"
                 if i > f.at { p.shots.append(shot); continue }
+            } else if let l = leaps[i] {
+                build(l, &shot, c, s, aspect: p.aspect)
+                if l.number > 0 { story.since += 1; p.shots.append(shot); continue }
             } else if let piece = pieces[i], build(piece, &shot, c, s, evs[owner[i]], before: owner[i] > 0 && owner[i] < evs.count ? evs[owner[i] - 1] : nil, used: &taken, m: m, aspect: p.aspect, index: i, q: q) {
                 log.append("\(piece.rawValue) at \(String(format: "%.1f", s.start))")
                 if i > 0, piece != .quad, s.first || s.drop { shot.transition = Transition(.flash, 0.6) }
@@ -814,7 +842,7 @@ public final class Director {
             if shot.why.isEmpty { shot.why = reason(c, s, opens: opens, prologue: i < nIntro) }
             p.shots.append(shot)
         }
-        trace(&p, chosen, slots, skip: faces.map { $0.at..<$0.at + $0.who.count })
+        trace(&p, chosen, slots, skip: faces.map { $0.at..<$0.at + $0.who.count }, leaps: Set(leaps.keys))
         // --- chapters and titles
         for k in evs.indices {
             let sh = p.shots.filter { $0.chapter == k }
@@ -831,7 +859,8 @@ public final class Director {
         if wide, all.last!.date - all.first!.date > 150 * 86400 { ruler(&p, evs, from: all.first!.date, to: all.last!.date) }
         if let openAt { open(&p, at: openAt, evs: evs, all: all, nIntro: nIntro) }
         if wall { finale(&p, all, from: all.first!.date, to: all.last!.date, counts: numbers(items, analyses), m) }
-        tricks(&p, chosen, slots, m, pieces: pieces, skip: faces.map { $0.at..<$0.at + $0.who.count }, q: q)
+        tricks(&p, chosen, slots, m, pieces: pieces, skip: faces.map { $0.at..<$0.at + $0.who.count }, leaps: Set(leaps.keys), q: q)
+        apart(&p, shun: Dictionary(all.filter(\.isVideo).map { ($0.item.id, $0.shun) }) { a, _ in a })
         sides(&p, chosen)
         p.titles.sort { $0.start < $1.start }
         return p
@@ -848,6 +877,8 @@ public final class Director {
         return days.isEmpty ? nil : (days.map(\.0).sorted()[days.count / 2], days.map(\.1).sorted()[days.count / 2])
     }
     var heroPool: [Candidate] = []
+    /// Somebody clicked and is waiting: fewer candidates, known cut-outs first, and an end to it.
+    var hasty = false
 
     /// How much of a big centred title a subject would hide, and the height at which that is best.
     static func titleSpot(_ m: CGImage, look: Look) -> (Double, Double)? {
@@ -960,7 +991,7 @@ public final class Director {
                 s.cells[0].from = Framing(); s.cells[0].to = Framing(cx: 0.5, cy: 0.5, zoom: 1.035)
             }
         }
-        p.shots[i] = s
+        s.run = nil; p.shots[i] = s
     }
 
     func reason(_ c: Candidate, _ s: Slot, opens: Bool, prologue: Bool) -> String {

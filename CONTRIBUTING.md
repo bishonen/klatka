@@ -7,13 +7,13 @@ Ideas, bug reports and pull requests are welcome. For anything bigger than a fix
 You need a Mac with an Apple chip, macOS 26 and the Command Line Tools (`xcode-select --install`). Xcode isn't necessary.
 
     ./scripts/build-app.sh
-    open Klatka.app
+    open -a Klatka
 
-The first build also compiles ffmpeg, which takes about two minutes.
+This puts the app into your Applications folder. To keep the Klatka you use apart from the one you work on, name a folder: `./scripts/build-app.sh out`. The first build also compiles ffmpeg, which takes about two minutes.
 
 To try something without touching your own library, use a separate profile. Klatka then keeps its catalogue, films and copies in that folder, and starts with the setup:
 
-    CFFIXED_USER_HOME=/tmp/klatka-test Klatka.app/Contents/MacOS/Klatka
+    CFFIXED_USER_HOME=/tmp/klatka-test out/Klatka.app/Contents/MacOS/Klatka
 
 ## Rules that don't bend
 

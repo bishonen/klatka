@@ -71,11 +71,14 @@ struct StripBar: View {
     var body: some View {
         HStack(spacing: 10) {
             if let p = model.project {
-                Text(model.chosen.count > 1 ? "\(model.chosen.count) of \(p.shots.count) shots" : "\(p.shots.count) shots").foregroundStyle(model.chosen.count > 1 ? Ink.amber : Ink.dim)
+                Text(model.chosen.count > 1 ? "\(model.chosen.count) of \(p.shots.count) shots" : p.mix).foregroundStyle(model.chosen.count > 1 ? Ink.amber : Ink.dim)
+                OnlyPicker(model: model)
+                if model.only != .all { Button("Choose") { model.chooseShown() }.controlSize(.small).disabled(!p.shots.contains(where: model.shows)).help("Choose all of these, then replace or change them on the right") }
                 if let m = p.music { Text("\(Int(m.bpm.rounded())) BPM, \(m.key)").foregroundStyle(Ink.faint) }
             }
             if let w = model.working ?? model.originals.map({ "Fetching originals, \($0.0) of \($0.1)" }) { ProgressView().controlSize(.mini).scaleEffect(0.8); Text(w).foregroundStyle(Ink.faint) }
             Spacer()
+            Tool("rectangle.badge.plus", "When a shot gets shorter, a new picture takes the time. Off: the shot next to it gets longer (⇧ while dragging)", on: model.filling, size: 12) { model.filling.toggle() }
             Tool("hand.point.up.left", "Skimming: the picture follows the mouse over the timeline (S)", on: model.skimming, size: 12) { model.skimming.toggle() }
             Tool("arrow.left.and.right.square", "Whole film (⇧Z)", size: 12) { model.fit() }
             Image(systemName: "minus.magnifyingglass").foregroundStyle(Ink.dim)
@@ -138,21 +141,26 @@ struct TwoUp: View {
 
 // MARK: - Pictures
 
-/// Everything that could go into the film, to be dragged onto the timeline.
+/// Everything that could go into the film, to be dragged onto the timeline or the storyboard.
 struct Library: View {
     @ObservedObject var model: Model
-    @State private var all = false
+    @State private var scope = Model.Scope.chapter
+    @State private var kind: MediaKind?
+    @State private var fresh = false
     @State private var words = ""
-    @State private var found: [MediaItem]?
+    @State private var list: [MediaItem] = []
     var body: some View {
-        let ch = chapter
+        let ch = chapter, used = used, l = list.filter { !fresh || !used.contains($0.id) }
         VStack(spacing: 0) {
             HStack(spacing: 7) { Image(systemName: "magnifyingglass").foregroundStyle(Ink.dim); TextField("Find a picture", text: $words).textFieldStyle(.plain); if !words.isEmpty { Button { words = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(Ink.faint) } }.font(.system(size: 12)).padding(.horizontal, 10).frame(height: 30).background(Ink.well).clipShape(.rect(cornerRadius: 6)).padding([.horizontal, .top], 10)
-            Picker("", selection: $all) { Text("This chapter").tag(false); Text("Whole time").tag(true) }.pickerStyle(.segmented).labelsHidden().controlSize(.small).padding(10)
-            let list = pictures(ch)
+            VStack(spacing: 6) {
+                Picker("", selection: $scope) { ForEach(Model.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().controlSize(.small).help("From this chapter, from the time the film is about, or from the whole folder")
+                KindPicker(kind: $kind)
+                HStack { Toggle("Only unused", isOn: $fresh).toggleStyle(.checkbox); Spacer(); Text(l.count.formatted()).foregroundStyle(Ink.faint) }.font(.system(size: 11))
+            }.padding(10)
             ScrollView {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
-                    ForEach(list.prefix(400)) { m in
+                    ForEach(l) { m in
                         SkimThumb(item: m).aspectRatio(1.4, contentMode: .fit).clipShape(.rect(cornerRadius: 4))
                             .overlay { if used.contains(m.id) { RoundedRectangle(cornerRadius: 4).fill(.black.opacity(0.45)).overlay { Image(systemName: "checkmark").foregroundStyle(Ink.amber) }.allowsHitTesting(false) } }
                             .overlay(alignment: .bottomTrailing) { if m.kind == .video { Text(clock(m.duration)).font(Ink.edge(9)).padding(3).allowsHitTesting(false) } }
@@ -162,26 +170,26 @@ struct Library: View {
                             .help(m.name + ", " + stamp(m.date))
                     }
                 }.padding(.horizontal, 10)
-                if list.isEmpty { Text(words.isEmpty ? "Nothing more from this chapter" : "Nothing like that here").font(.system(size: 12)).foregroundStyle(Ink.faint).padding(.top, 30) }
+                if l.isEmpty { Text(words.isEmpty ? "Nothing here" : "Nothing like that here").font(.system(size: 12)).foregroundStyle(Ink.faint).padding(.top, 30) }
             }
-            Text(model.selected == nil ? "Drag a picture onto the timeline" : "Double-click to use it for the chosen shot").font(.system(size: 10.5)).foregroundStyle(Ink.faint).padding(8)
+            Text(model.selected == nil ? (model.mode == .board ? "Drag a picture onto a shot" : "Drag a picture onto the timeline") : "Double-click to use it for the chosen shot").font(.system(size: 10.5)).foregroundStyle(Ink.faint).padding(8)
         }
-        .task(id: words + "\(all)") {
-            let q = words.trimmingCharacters(in: .whitespaces); guard q.count > 1 else { found = nil; return }
-            try? await Task.sleep(for: .milliseconds(250)); if Task.isCancelled { return }
-            let h = await Model.find(q, model.analyses); if Task.isCancelled { return }
-            found = model.items.filter { h[$0.id] != nil }.sorted { h[$0.id]! > h[$1.id]! }
+        .task(id: "\(words) \(scope) \(String(describing: kind)) \(scope == .chapter ? ch : 0) \(model.items.count) \(model.filmURL?.path ?? "")") {
+            var l = model.stock(scope, ch).filter { kind == nil || $0.kind == kind }
+            let q = words.trimmingCharacters(in: .whitespaces)
+            if q.count > 1 {
+                try? await Task.sleep(for: .milliseconds(250)); if Task.isCancelled { return }
+                let h = await Model.find(q, model.analyses); if Task.isCancelled { return }
+                l = l.filter { h[$0.id] != nil }.sorted { h[$0.id]! > h[$1.id]! }
+            } else if scope == .chapter, let p = model.project, p.bench.indices.contains(ch) {
+                // what the director liked comes first
+                let have = Set(l.map(\.id)), good = p.bench[ch].filter { have.contains($0.id) }, g = Set(good.map(\.id)); l = good + l.filter { !g.contains($0.id) }
+            }
+            list = l
         }
     }
     private var used: Set<String> { Set(model.project?.shots.flatMap { $0.cells.map(\.item.id) } ?? []) }
     private var chapter: Int { guard let p = model.project else { return 0 }; let i = model.selected ?? p.shotIndex(at: model.player.now) ?? 0; return p.shots.indices.contains(i) ? p.shots[i].chapter : 0 }
-    private func pictures(_ c: Int) -> [MediaItem] {
-        guard let p = model.project else { return [] }
-        let base: [MediaItem]
-        if let f = found { base = f } else if !all { return p.bench.indices.contains(c) ? p.bench[c] : [] } else { base = model.shown }
-        guard !all, p.bench.indices.contains(c) else { return base }
-        let ids = Set(p.bench[c].map(\.id)); return base.filter { ids.contains($0.id) }
-    }
 }
 
 func stamp(_ d: Double) -> String { Date(timeIntervalSince1970: d).formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: TimeZone(identifier: "UTC")!)) }
@@ -238,8 +246,10 @@ struct FilmPanel: View {
         VStack(alignment: .leading, spacing: 22) {
             VStack(alignment: .leading, spacing: 4) {
                 Head(p.title.isEmpty ? "Untitled" : p.title) { EmptyView() }
-                Text("Choose a shot, a cut or a title below to change it.").font(.system(size: 12)).foregroundStyle(Ink.dim)
+                Text("\(p.mix). Choose a shot, a cut or a title to change it.").font(.system(size: 12)).foregroundStyle(Ink.dim).fixedSize(horizontal: false, vertical: true)
             }
+            Row("Beginning") { Ways(model: model, p: p, ending: false) }
+            Row("Ending") { VStack(alignment: .leading, spacing: 7) { Ways(model: model, p: p, ending: true); Text("Click one to see it. The rest of the film stays, and ⌘Z brings the old one back.").font(.system(size: 11)).foregroundStyle(Ink.dim).fixedSize(horizontal: false, vertical: true) } }
             Row("Lettering") { DesignPicker(now: p.design) { d in model.edit { $0.design = d } } }
             Row("Film stock") {
                 VStack(spacing: 10) {
@@ -258,13 +268,12 @@ struct FilmPanel: View {
             if p.material != nil {
                 Row("Cut it again") {
                     VStack(alignment: .leading, spacing: 10) {
-                        Picker("Opening", selection: $model.brief.opening) { ForEach(Opening.allCases) { Text($0.title).tag($0) } }
-                        EndingPicker(brief: $model.brief)
                         Picker(p.aspect > 1 ? "Upright pictures" : "Wide pictures", selection: $model.brief.upright) { ForEach(Upright.allCases) { Text($0.title).tag($0) } }
+                        Dial("Videos", $model.brief.video, 0...1).help("How much of the film should be video: a little, or as much as there is")
                         Dial("Pace", $model.brief.pace, 0...1).help("Calm to hectic; in the middle it follows the music")
                         Dial("Effects", $model.brief.flair, 0...1).help("Restrained to spectacular: how often panels, prints, gallery flights, maps, cut-outs and time tricks appear")
                         Toggle("Close with the time in numbers", isOn: $model.brief.numbers).toggleStyle(.checkbox)
-                        HStack { Button("Apply") { model.recut { _ in } }.help("Same film with these choices"); Button("Surprise me") { model.another() }.help("Same material, a different film (⌘R)"); Spacer() }.controlSize(.regular)
+                        HStack { Button("Apply") { model.apply() }.help("Same film with these choices"); Button("Surprise me") { model.apply(another: true) }.help("Same material and choices, a different film"); Spacer() }.controlSize(.regular)
                         Text("Locked shots stay where they are. ⌘Z brings this version back.").font(.system(size: 11)).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)
                     }.font(.system(size: 12))
                 }
@@ -376,6 +385,7 @@ struct ManyPanel: View {
         VStack(alignment: .leading, spacing: 20) {
             Head("\(s.count) shots") { Tool(locked ? "lock.fill" : "lock.open", "Lock (⌘L)", on: locked) { model.each { $0.locked = !locked } }; Tool("trash", "Remove (⌫)") { model.removeChosen() }; Tool("xmark", "Close (Esc)") { model.selected = nil } }
             Text(String(format: "%.1f seconds together", s.map(\.duration).reduce(0, +))).font(.system(size: 12)).foregroundStyle(Ink.dim)
+            Row("Replace with") { HStack { Button("Other pictures") { model.renew(model.chosen.sorted(), nil) }; Button("Videos") { model.renew(model.chosen.sorted(), .video) }; Button("Photos") { model.renew(model.chosen.sorted(), .photo) } }.help("What fits best and isn't in the film yet. Locked shots stay.") }
             Row("Come in with") { TransitionPicker(now: kinds.count == 1 ? kinds.first : nil, letters: false) { k in if let i = model.chosen.first { model.transition(i, k) } } }
             Row("Exposure") { HStack { Button("Darker") { model.each { for k in $0.cells.indices { $0.cells[k].ev -= 0.15 } } }; Button("Brighter") { model.each { for k in $0.cells.indices { $0.cells[k].ev += 0.15 } } } } }
             Row("3D depth") { HStack { ForEach([("None", 0.0), ("Subtle", 0.6), ("Normal", 0.9)], id: \.0) { n, v in Button(n) { model.each { for k in $0.cells.indices where $0.cells[k].item.kind == .photo { $0.cells[k].parallax = v } } } } } }
@@ -402,11 +412,11 @@ struct ShotPanel: View {
                 Text(s.why.prefix(1).uppercased() + s.why.dropFirst()).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
                 Text("\(c.item.name), \(stamp(c.item.date))").font(.system(size: 11)).foregroundStyle(Ink.dim).textSelection(.enabled)
             }
-            if let b = p.bench.indices.contains(s.chapter) ? p.bench[s.chapter] : nil, !b.isEmpty, s.layout != .letters {
-                Row("Or one of these") {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) { ForEach(b.prefix(8)) { m in SkimThumb(item: m).aspectRatio(1.4, contentMode: .fit).clipShape(.rect(cornerRadius: 4)).onTapGesture { model.swap(i, m) }.help(m.name + ", " + stamp(m.date)) } }
-                }
-            }
+            if let t = p.titles.first(where: { $0.style == .hero }), p.shotIndex(at: t.start + 0.05) == i { Row("Beginning") { Ways(model: model, p: p, ending: false) } }
+            if i == p.shots.count - 1 { Row("Ending") { Ways(model: model, p: p, ending: true) } }
+            if s.layout != .letters { Row("Replace with") { Replacing(model: model, i: i, s: s) } }
+            Row("Length") { Lasting(model: model, i: i, s: s, p: p) }
+            if video, s.single, i < p.shots.count - 1 { Row("Jump cuts") { Jumping(model: model, i: i, s: s, p: p) } }
             if i > 0 {
                 Row("Comes in with") {
                     VStack(spacing: 8) {
@@ -447,7 +457,7 @@ struct ShotPanel: View {
             } else if [.quad, .prints, .gallery, .rewind, .wall].contains(s.layout) {
                 Text(s.layout == .quad ? "The panels open one after another, then “\(s.cells[s.hero].item.name)” takes over. Choose another picture above to change which one." : "Made of \(s.tiles.count + 1) pictures. The one above has the main part; choose another to change it.").font(.system(size: 12)).foregroundStyle(Ink.dim).fixedSize(horizontal: false, vertical: true)
             } else if s.layout == .letters {
-                Text("Each letter shows another moment. To change the opening, use “Cut it again” in the film's settings.").font(.system(size: 12)).foregroundStyle(Ink.dim).fixedSize(horizontal: false, vertical: true)
+                Text("Each letter shows another moment. Choose another beginning above to change it.").font(.system(size: 12)).foregroundStyle(Ink.dim).fixedSize(horizontal: false, vertical: true)
             } else if video {
                 Row("Part of the video") {
                     VStack(alignment: .leading, spacing: 6) {

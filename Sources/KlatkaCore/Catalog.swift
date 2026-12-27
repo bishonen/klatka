@@ -107,7 +107,9 @@ public final class Catalog: @unchecked Sendable {
     /// Until version 2 the app was called Kadr. Films know their songs by path, so a folder with the old name stays where it is.
     private static func home(_ s: String) -> URL {
         let d = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(s), old = d.appendingPathComponent("Kadr"), new = d.appendingPathComponent("Klatka")
-        return FileManager.default.fileExists(atPath: old.path) && !FileManager.default.fileExists(atPath: new.path) ? old : new
+        // Core ML makes a folder of its own called "klatka" among the caches; only one with our things in it counts
+        func ours(_ u: URL) -> Bool { ["nas.json", "Films", "thumbs"].contains { FileManager.default.fileExists(atPath: u.appendingPathComponent($0).path) } }
+        return ours(old) && !ours(new) ? old : new
     }
     public static let support: URL = {
         let u = home("Library/Application Support")

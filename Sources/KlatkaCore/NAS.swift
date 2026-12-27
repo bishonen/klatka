@@ -344,16 +344,17 @@ public final class NASPool: @unchecked Sendable {
     private static let guarded = NSLock()
     nonisolated(unsafe) private static var pools: [String: NASPool] = [:], places: ([Place], NASConfig)?
     /// One pool for each folder, so a film gets its pictures from where they are, whichever folder is open.
-    public static func of(_ c: NASConfig) -> NASPool {
+    /// `urgent` ones are kept free for what somebody is waiting for, so it doesn't queue behind big videos.
+    public static func of(_ c: NASConfig, urgent: Bool = false) -> NASPool {
         guarded.lock(); defer { guarded.unlock() }
-        let k = "\(c.host)|\(c.port)|\(c.user)|\(c.root)|\(c.guardPath)"
-        if let p = pools[k] { return p }; let p = NASPool(size: 5, c); pools[k] = p; return p
+        let k = "\(c.host)|\(c.port)|\(c.user)|\(c.root)|\(c.guardPath)|\(urgent)"
+        if let p = pools[k] { return p }; let p = NASPool(size: urgent ? 3 : 5, c); pools[k] = p; return p
     }
     public static var shared: NASPool { of(.load()) }
-    static func of(_ m: MediaItem) throws -> NASPool {
+    static func of(_ m: MediaItem, urgent: Bool = false) throws -> NASPool {
         guarded.lock(); let now = places ?? { let c = NASConfig.load(), x = (c.places, c); places = x; return x }(); guarded.unlock()
         guard let p = Place.of(m, in: now.0) else { throw KlatkaError("\(m.name) is from a folder Klatka no longer has on its list.") }
-        return of(now.1.at(p))
+        return of(now.1.at(p), urgent: urgent)
     }
     /// The settings changed: nothing that was opened with the old ones is used again.
     public static func forget() { guarded.lock(); places = nil; pools = [:]; guarded.unlock() }
@@ -411,6 +412,8 @@ public enum Fetch {
         }
     }
 
+    /// Whether the small copy of a video is already here.
+    static func hasSkim(_ m: MediaItem) -> Bool { FileManager.default.fileExists(atPath: Catalog.cache.appendingPathComponent("skim/\(m.id).mp4").path) }
     /// Small, quick-to-decode copy of a whole video, made on the NAS and streamed here.
     public static func skim(_ m: MediaItem, pool given: NASPool? = nil) throws -> URL {
         try cached("skim", m.id + ".mp4") {

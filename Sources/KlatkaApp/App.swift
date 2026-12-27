@@ -40,6 +40,7 @@ import SwiftUI
                 Button("Another Version") { model.another() }.keyboardShortcut("r").disabled(model.project == nil)
                 Divider()
                 Button("Split at Playhead") { model.split(at: model.player.now) }.keyboardShortcut("b").disabled(model.project == nil)
+                Button("Replace With…") { model.replacing = model.selected }.disabled(model.selected == nil)
                 Button("Try the Next Picture") { if let i = model.selected { model.next(i) } }.disabled(model.selected == nil)
                 Button("Lock or Unlock") { if let i = model.selected, let v = model.project?.shots[i].locked { model.each { $0.locked = !v } } }.keyboardShortcut("l").disabled(model.selected == nil)
                 Button("Add a Title") { model.addTitle(at: model.player.now) }.disabled(model.project == nil)
@@ -66,6 +67,7 @@ struct Root: View {
             if let x = model.exporting { Working(text: x < 0.25 ? "Getting the originals" : "Rendering your film", value: x, cancel: model.cancelExport) }
         }
         .overlay { if model.choosingExport, let p = model.project { ExportView(model: model, film: p) } }
+        .overlay { if let i = model.replacing { AllMaterial(model: model, i: i) } }
         .overlay { if model.help { Shortcuts { model.help = false } } }
         .overlay { if model.exploring != nil { Explorer(model: model) } }
         .overlay { if model.settling { SetupView(model: model) } }
@@ -114,11 +116,12 @@ struct Root: View {
             if e.keyCode == 49, !(NSApp.keyWindow?.firstResponder is NSTextView), let u = m.listener.url { m.listener.toggle(u); return nil }
             return e
         }
+        if m.replacing != nil { if e.keyCode == 53 { m.replacing = nil; return nil }; return e }
         guard m.mode != .material, let p = m.project, !(NSApp.keyWindow?.firstResponder is NSTextView), e.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return e }
         let t = m.player.now, big = e.modifierFlags.contains(.shift)
         @MainActor func cut(_ s: Shot?) { guard let s else { return }; m.player.seek(s.start + 0.001); if m.titleID == nil { m.selected = p.shotIndex(at: s.start + 0.01) } }
         switch e.keyCode {
-        case 49: if m.mode == .board { m.mode = .film }; m.player.toggle()      // the storyboard has no picture to play in
+        case 49: m.player.toggle()
         case 123: m.player.step(big ? -10 : -1)
         case 124: m.player.step(big ? 10 : 1)
         case 126: cut(p.shots.last { $0.start < t - 0.15 } ?? p.shots.first)
@@ -138,7 +141,10 @@ struct Root: View {
             case "s": m.skimming.toggle(); m.player.skim = nil
             case "g": m.guides.toggle()
             case "p": m.library.toggle()
-            case "f": m.theatre.toggle()
+            case "f": if m.mode == .board { m.mode = .film; m.theatre = true } else { m.theatre.toggle() }
+            case "e": if let i = m.selected, p.shots[i].layout != .letters { m.replacing = i }
+            case "[": if let i = m.selected { m.longer(i, beats: -1) }
+            case "]": if let i = m.selected { m.longer(i, beats: 1) }
             case "/": m.toggleLoop()
             case "Z": m.fit()
             case "?": m.help.toggle()
@@ -275,6 +281,7 @@ struct BriefPanel: View {
                             if !model.wholeSong { HStack { Slider(value: $model.seconds, in: 20...240, step: 5); Text(clock(model.seconds)).font(Ink.edge(12)).foregroundStyle(Ink.amber).frame(width: 40) } }
                         }
                     }
+                    Row("Photos and videos") { VStack(spacing: 2) { Slider(value: $model.brief.video, in: 0...1); HStack { Text("Mostly photos"); Spacer(); Text("Mostly videos") }.font(.system(size: 10)).foregroundStyle(Ink.faint) } }.help("Long videos are used more than once, each time another part. Some jump ahead on the beat.")
                     Row("Pace") { VStack(spacing: 2) { Slider(value: $model.brief.pace, in: 0...1); HStack { Text("Calm"); Spacer(); Text("Follows the music"); Spacer(); Text("Hectic") }.font(.system(size: 10)).foregroundStyle(Ink.faint) } }
                     Row("Effects") { VStack(spacing: 2) { Slider(value: $model.brief.flair, in: 0...1); HStack { Text("Restrained"); Spacer(); Text("Spectacular") }.font(.system(size: 10)).foregroundStyle(Ink.faint) } }.help("How often panels, prints on a table, gallery flights, maps, cut-outs and time tricks appear")
                     Row("Opening") { Picker("", selection: $model.brief.opening) { ForEach(Opening.allCases) { Text($0.title).tag($0) } }.labelsHidden() }

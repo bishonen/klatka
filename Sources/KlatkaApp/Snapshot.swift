@@ -18,6 +18,8 @@ import KlatkaCore
             if let z = value("--zoom").flatMap(Double.init) { m.zoom = z }
             if let k = value("--many").flatMap(Int.init), let i = m.selected { m.select(i + k, extend: true) }
             if CommandLine.arguments.contains("--help") { m.help = true }
+            if CommandLine.arguments.contains("--replace") { m.replacing = m.selected ?? 5 }
+            if let o = value("--only").flatMap(Model.Only.init) { m.only = o }
             if let x = value("--explore").flatMap(Model.Page.init) { m.exploring = x }
             if let h = value("--export").flatMap(Int.init) { m.exportHeight = h; m.choosingExport = true }
             if value("--music") != nil { m.browse = m.mode == .material ? .next : .film; m.listener.muted = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { if value("--music") == "web" { if let t = m.tracks.dropFirst(2).first, let u = URL(string: t.url) { m.listener.play(u, from: 50, length: t.seconds) } } else if m.songs.count > 3 { m.listener.play(m.songs[3], from: 61) } } }
@@ -29,7 +31,7 @@ import KlatkaCore
             guard let v = w.contentView?.superview ?? w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { exit(3) }
             v.layoutSubtreeIfNeeded()
             v.cacheDisplay(in: v.bounds, to: rep)
-            if m.trim == nil, !m.help, !m.choosingExport, m.mode == .film, let f = m.player.view, let img = f.still() {
+            if m.trim == nil, !m.help, !m.choosingExport, m.replacing == nil, m.mode != .material, let f = m.player.view, let img = f.still() {
                 // Metal content isn't part of the cached picture: put the current frame where the viewer is
                 let r = f.convert(f.bounds, to: v), a = CGFloat(img.width) / CGFloat(img.height), k = min(r.width / a, r.height)
                 NSGraphicsContext.saveGraphicsState()
@@ -100,11 +102,15 @@ import KlatkaCore
                 ev(.leftMouseDown, low(sh, 0.5)); await rest(); ev(.leftMouseUp, low(sh, 0.5)); await rest(150)
                 check("click chooses a shot and moves the playhead", m.selected == i && abs(m.player.now - (sh.start + sh.duration * 0.5)) < 0.1)
                 var two = false
-                await drag(at(sh.start, v.midStrip + 24), at(sh.start + 0.6, v.midStrip + 24)) { two = m.trim != nil }
+                await drag(at(sh.start, v.midStrip + 24), at(sh.start + 0.6, v.midStrip + 24), .shift) { two = m.trim != nil }
                 p = m.project!; let onBeat = p.music!.beats.map { abs($0 - p.shots[i].start) }.min()!
-                check("drag a cut: two-up shown, lands on a beat (\(String(format: "%.2f → %.2f", sh.start, p.shots[i].start)))", two && m.trim == nil && abs(p.shots[i].start - sh.start) > 0.2 && onBeat < 0.03); m.undoLast()
+                check("⇧ drag a cut: two-up shown, lands on a beat (\(String(format: "%.2f → %.2f", sh.start, p.shots[i].start)))", two && m.trim == nil && abs(p.shots[i].start - sh.start) > 0.2 && onBeat < 0.03); m.undoLast()
                 await drag(at(sh.start, v.midStrip + 24), at(sh.start + 0.33, v.midStrip + 24), .option)
                 check("drag a cut freely with ⌥ (\(String(format: "%.2f → %.2f", sh.start, m.project!.shots[i].start)))", abs(m.project!.shots[i].start - sh.start - 0.33) < 0.06); m.undoLast()
+                p = m.project!; m.filling = true; await drag(at(sh.start, v.midStrip + 24), at(sh.start + 0.75, v.midStrip + 24)); var q = m.project!
+                check("a shot made shorter at its beginning makes room for a new picture", q.shots.count == p.shots.count + 1 && abs(q.shots[i - 1].duration - p.shots[i - 1].duration) < 0.001 && !p.shots.contains { $0.item.id == q.shots[i].item.id } && q.shots[i + 1].item.id == p.shots[i].item.id); m.undoLast()
+                await drag(NSPoint(x: v.place(of: sh.end) - 2, y: v.midStrip + 24), at(sh.end - 0.75, v.midStrip + 24)); q = m.project!
+                check("and at its end", q.shots.count == p.shots.count + 1 && q.shots[i].item.id == p.shots[i].item.id && q.shots[i].duration < sh.duration - 0.3 && abs(q.shots[i + 2].duration - p.shots[i + 1].duration) < 0.001); m.undoLast()
                 check("one undo per drag", abs(m.project!.shots[i].start - sh.start) < 0.001)
                 p = m.project!; let id = p.shots[i].item.id
                 if let g = full.first(where: { $0 > i + 1 }) {
@@ -137,7 +143,9 @@ import KlatkaCore
                     let near = zip(q.shots, own.shots).allSatisfy { abs($0.start - $1.start) <= 0.5 / r + 1e-6 }, on = r == own.fps || q.shots.dropFirst().allSatisfy { abs(($0.start * r).rounded() - $0.start * r) < 1e-6 }
                     check("export at \(Int(r)) fps: no gaps, cuts on whole frames", whole && near && on && min(q.width, q.height) == 720 && q.width % 2 == 0)
                 }
-                m.mode = .board; await rest(500); m.player.seek(60); await key(" ", 49); check("space in the storyboard plays the film", m.mode == .film && m.player.playing); m.player.pause()
+                m.mode = .board; await rest(500); m.player.seek(60); await key(" ", 49); await until { m.player.playing }; check("space in the storyboard plays the film there", m.mode == .board && m.player.playing); m.player.pause(); await until(15) { m.player.view?.ready(at: m.player.now) == true }; check("with a picture", m.player.view?.window != nil && m.player.view?.ready(at: m.player.now) == true)
+                m.select(6); await key("e", 14); let ex = m.replacing == 6; await rest(300); await key("\u{1B}", 53); check("E shows all material, esc closes it", ex && m.replacing == nil && m.selected == 6)
+                m.mode = .film; await rest(500)
                 await until(8) { m.player.view?.ready(at: m.player.now) == true }; check("the picture is there after coming back", m.player.view?.window != nil && m.player.view?.ready(at: m.player.now) == true)
                 await key("f", 3); let th = m.theatre; await key("\u{1B}", 53); check("F shows only the picture, esc brings the editor back", th && !m.theatre)
                 print(bad == 0 ? "ALL OK" : "\(bad) FAILED"); try? FileManager.default.removeItem(at: Model.filmFolder); exit(bad == 0 ? 0 : 1)
@@ -182,7 +190,7 @@ import KlatkaCore
                 m.play(v, .backward); let c = m.project!.shots[v], end = c.cells[0].sourceTime(c.duration, c.duration), begin = c.cells[0].sourceTime(0, c.duration)
                 m.split(at: c.start + c.duration / 2); let p1 = m.project!.shots[v], p2 = m.project!.shots[v + 1]
                 check("splitting a clip that runs backwards", abs(p1.cells[0].sourceTime(0, p1.duration) - begin) < 0.02 && abs(p2.cells[0].sourceTime(p2.duration, p2.duration) - end) < 0.02 && abs(p1.cells[0].sourceTime(p1.duration, p1.duration) - p2.cells[0].sourceTime(0, p2.duration)) < 0.02); m.undoLast()
-                let ph = plain.first { m.project!.shots[$0].item.kind == .photo }!
+                let ph = plain.first { m.project!.shots[$0].item.kind == .photo } ?? m.project!.shots.indices.first { let s = m.project!.shots[$0]; return $0 > 0 && s.item.kind == .photo && s.layout == .full && s.duration > 1 }!
                 m.pop(ph, true); check("stepping out of the photograph, on the beat", m.project!.shots[ph].pop.map { x in m.project!.music!.beats.contains { abs($0 - m.project!.shots[ph].start - x) < 0.03 } } ?? false); m.pop(ph, false)
                 if let t = m.project!.titles.first(where: { $0.style == .hero }) { for k in TitleMotion.allCases { m.motion(t.id, k) }; m.motion(t.id, .beat); check("a title letter by letter", m.project!.titles.first { $0.id == t.id }!.steps.count == t.text.filter { !$0.isWhitespace }.count) }
                 m.transition(v, .glass); check("a new transition", m.project!.shots[v].transition.kind == .glass && m.project!.shots[v].transition.duration > 0.2)
@@ -205,6 +213,52 @@ import KlatkaCore
                     m.undoLast(); check("and back", m.project!.musicPath != other.path)
                 }
                 if let e = m.error { print(e); bad += 1 }
+                print(bad == 0 ? "ALL OK" : "\(bad) FAILED"); try? FileManager.default.removeItem(at: Model.filmFolder); exit(bad == 0 ? 0 : 1)
+            }
+            // --- version 3.3: changing a finished film in more ways
+            if CommandLine.arguments.contains("--remake") {
+                m.filling = true; let was = m.project!
+                @MainActor func back() { while m.canUndo, m.project!.shots != was.shots || m.project!.titles != was.titles { m.undoLast() } }
+                func ids(_ r: Range<Int>, _ p: Project) -> [String] { p.shots[r].map(\.item.id) }
+                // what is dragged has to arrive
+                check("a dragged picture and a dragged shot are recognised", Carry.item(in: Carry.item(m.items[0])) == m.items[0].id && Carry.shot(in: Carry.shot(12)) == 12)
+                // beginnings and endings
+                for w in Opening.allCases where w != .auto {
+                    m.error = nil; let t = Date(); m.begin(w); await until(60) { m.trying == nil }; m.player.pause(); let p = m.project!
+                    if let e = m.error { print("     “\(w.title)” isn't possible here: \(e)"); check("the film stays as it was", p.shots == m.project!.shots && [.letters, .behind].contains(w)) }
+                    else { check("beginning “\(w.title)” in \(String(format: "%.1f", -t.timeIntervalSinceNow)) s", Director.opening(of: p) == w && abs(p.duration - len) < 0.01 && ids(p.shots.count - 12..<p.shots.count, p) == ids(was.shots.count - 12..<was.shots.count, was) && p.titles.filter { $0.style == .hero }.count == 1) }
+                }
+                m.error = nil; back()
+                for w in Ending.allCases where w != .auto {
+                    m.error = nil; m.finish(w); await until(60) { m.trying == nil }; m.player.pause(); let p = m.project!
+                    check("ending “\(w.title)”\(m.error.map { ": \($0)" } ?? "")", Director.ending(of: p) == w && abs(p.duration - len) < 0.01 && ids(0..<8, p) == ids(0..<8, was))
+                }
+                m.error = nil; back(); check("everything back", m.project!.shots == was.shots)
+                // length
+                let mid = was.shots.indices.filter { let s = was.shots[$0]; return $0 > 5 && $0 < n - 5 && s.single && s.cells.count == 1 && s.duration > 1.6 && !s.locked }, k = mid[0], d = was.shots[k].duration
+                m.setLength(k, d - 0.8); var p = m.project!; check("shorter: a new picture fills the time", p.shots.count == n + 1 && abs(p.shots[k].duration - d + 0.8) < 0.04 && !was.shots.contains { $0.item.id == p.shots[k + 1].item.id } && ids(k + 2..<n + 1, p) == ids(k + 1..<n, was))
+                m.setLength(k, d - 1.0); check("still shorter: that picture takes the time", m.project!.shots.count == n + 1); back()
+                m.filling = false; m.setLength(k, d - 0.8); p = m.project!; check("shorter: the next one gets longer", p.shots.count == n && abs(p.shots[k + 1].duration - was.shots[k + 1].duration - 0.8) < 0.04); back(); m.filling = true
+                m.longer(k, beats: 1); check("one beat longer", m.project!.shots[k].duration > d + 0.1); back()
+                m.setLength(n - 1, was.shots[n - 1].duration - 1); check("the last one shorter", abs(m.project!.duration - len) < 0.01 && m.project!.shots.last!.item.id == was.shots.last!.item.id); back()
+                m.add(after: k); check("a picture added after it", m.project!.shots.count == n + 1); back()
+                // jump cuts
+                let jumpy = was.shots.indices.filter { let s = was.shots[$0]; return $0 > 1 && $0 < n - 1 && s.film && s.single && s.item.duration > 9 && s.run == nil }.max { was.shots[$0].duration < was.shots[$1].duration }
+                if let j = jumpy { m.error = nil; m.setLength(j, 4); let k0 = m.project!.shots.count; m.leap(j, 4); p = m.project!; let r = Director.pieces(p, of: m.selected ?? j), t = p.shots[r].map { $0.cells[0].sourceIn }, beats = p.music!.beats
+                    check("a clip in \(r.count) pieces, from \(t.map { String(format: "%.1f", $0) }.joined(separator: ", ")) s\(m.error.map { ": \($0)" } ?? "")", r.count == 4 && zip(t, t.dropFirst()).allSatisfy { $1 > $0 + 0.8 } && r.dropFirst().allSatisfy { i in beats.contains { b in abs(b - p.shots[i].start) < 0.03 } })
+                    m.leap(r.lowerBound, 1); check("and one shot again", m.project!.shots.count == k0 && m.project!.shots.allSatisfy { y in y.run == nil || was.shots.contains { $0.run == y.run } }); back() } else { print("skip  no long video for jump cuts") }
+                // other pictures
+                for kind in [MediaKind?.none, .photo, .video] { let t = Date(), f = await m.fits(k, .film, kind); let all = m.stock(.film).filter { (kind == nil || $0.kind == kind) && $0.id != was.shots[k].item.id }.count
+                    check("\(f.count) \(kind?.rawValue ?? "picture")s to choose from, in \(String(format: "%.1f", -t.timeIntervalSinceNow)) s", f.count == all && Set(f.map(\.id)).count == all && f.prefix(5).allSatisfy { $0.score != nil }) }
+                if let v = await m.fits(k, .film, .video).first(where: { $0.item.duration > was.shots[k].duration + 6 }) { m.swap(k, v.item, at: 4); let c = m.project!.shots[k].cells[0]; check("a video from the second that was clicked", c.item.id == v.item.id && c.sourceIn <= 4 && c.sourceTime(d, d) >= 4); back() }
+                m.only = .photos; m.chooseShown(); let ph = m.chosen; check("only photos: \(ph.count)", ph == Set(was.shots.indices.filter { !was.shots[$0].film })); m.only = .all
+                let v0 = was.videoCount; m.renew(Array(5..<n - 1), .video); check("more videos: \(v0) → \(m.project!.videoCount)\(m.error.map { ". \($0)" } ?? "")", m.project!.videoCount > v0 || m.error != nil); m.error = nil; back()
+                m.renew(Array(5..<n - 1), .photo); check("more photos: \(m.project!.videoCount) videos left", m.project!.videoCount < v0 || m.error != nil); m.error = nil; back()
+                m.edit { $0.shots[k].locked = true }; m.renew([k, k + 1], nil); check("locked ones stay", m.project!.shots[k].item.id == was.shots[k].item.id); m.error = nil; back()
+                // chapters
+                let b = Director.blocks(was); if b.count > 1 { m.move(chapter: b[0].chapter, by: 1); p = m.project!; check("a chapter moves behind the next one", Director.blocks(p).map(\.chapter).prefix(2) == [b[1].chapter, b[0].chapter] && abs(p.duration - len) < 0.01 && Set(p.shots.map(\.id)) == Set(was.shots.map(\.id))); m.move(chapter: b[0].chapter, by: -1); check("and back", Director.blocks(m.project!).map(\.chapter) == b.map(\.chapter)); back() }
+                // the choices in “Cut it again” used to be thrown away
+                if m.project!.material != nil, m.music != nil { let e: Ending = Director.ending(of: was) == .prints ? .wall : .prints; m.brief.ending = e; m.brief.wall = true; m.apply(); await until(90) { m.busy == nil }; print("     \(m.items.count) files in “\(m.here?.title ?? "")”, \(m.busy.map { "still busy: \($0.0) \($0.1)" } ?? "cut"), ends with \(Director.ending(of: m.project!)), wanted \(e)"); check("“Apply” uses the ending that was picked\(m.error.map { ": \($0)" } ?? "")", Director.ending(of: m.project!) == e && m.project!.material?.brief.ending == e) } else { print("skip  no material for “Apply”") }
                 print(bad == 0 ? "ALL OK" : "\(bad) FAILED"); try? FileManager.default.removeItem(at: Model.filmFolder); exit(bad == 0 ? 0 : 1)
             }
             // --- version 3.2: upright pictures in a wide film

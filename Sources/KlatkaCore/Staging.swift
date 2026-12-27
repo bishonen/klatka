@@ -72,7 +72,7 @@ extension Director {
     // MARK: Eye trace
 
     /// After a cut the eye is still where it was. Put the next face (or whatever matters) there, and about as large, and the cut disappears.
-    func trace(_ p: inout Project, _ c: [Candidate], _ slots: [Slot], skip: Range<Int>?) {
+    func trace(_ p: inout Project, _ c: [Candidate], _ slots: [Slot], skip: Range<Int>?, leaps: Set<Int> = []) {
         let A = p.aspect
         func on(_ f: Framing, _ cell: Cell) -> (x: Double, y: Double, w: Double, h: Double) {
             let k = Renderer.crop(f, aspect: cell.item.aspect, cell: A)
@@ -80,6 +80,8 @@ extension Director {
         }
         for i in 1..<p.shots.count {
             if let skip, skip.contains(i) || skip.contains(i - 1) { continue }
+            // the pieces of one clip keep the same frame, that is what makes them jump
+            if leaps.contains(i) { continue }
             let was = p.shots[i - 1]
             guard was.layout == .full, p.shots[i].layout == .full, [.cut, .flash, .dissolve].contains(p.shots[i].transition.kind), p.shots[i].cells[0].burst.isEmpty else { continue }
             var cell = p.shots[i].cells[0]
@@ -182,7 +184,7 @@ extension Director {
 
     // MARK: Opening
 
-    func open(_ p: inout Project, at i: Int, evs: [Event], all: [Candidate], nIntro: Int) {
+    func open(_ p: inout Project, at i: Int, evs: [Event], all: [Candidate], nIntro: Int, names: Bool = true) {
         let s = p.shots[i]
         let used = Set(p.shots.flatMap { $0.cells.map(\.item.id) }).subtracting(s.cells.map(\.item.id))
         var way = brief.opening, spot: (Candidate, Double, Double)?
@@ -209,7 +211,8 @@ extension Director {
             p.titles.append(rewind(&p.shots[i], all, count: min(48, max(18, Int(land * 11))), aspect: p.aspect, land: land))
             p.shots[i].why = "opening: time runs back to the first day"
         }
-        if way == .letters, !letters(&p, at: i, all: all, used: used) { way = spot != nil ? .behind : .simple }
+        // in a finished film the letters may show clips that also appear later
+        if way == .letters, !letters(&p, at: i, all: all, used: used), names || !letters(&p, at: i, all: all, used: []) { way = spot != nil ? .behind : .simple }
         let start = s.start + (way == .rewind ? p.shots[i].mark + 0.1 : way == .letters ? 0 : i == 0 ? 0.45 : 0.15)
         var t = Title(text: brief.title, sub: way == .letters ? "" : brief.subtitle, start: start, duration: max(1.5, s.end - start), style: .hero)
         if way == .behind || way == .trace, let (c, y, hid) = spot {
@@ -229,12 +232,12 @@ extension Director {
                 t.motion = .hold; t.duration = s.end - start + d / 2 + 0.05; t.y = f.fy < 0.45 ? 0.70 : 0.34
                 p.shots[i + 1].transition = Transition(.split, d, dx: 0, dy: 1); p.shots[i].why = "opening: the picture parts along the title"
             }
-            if way == .simple, p.shots[i].cells.count == 1, f.item.kind == .photo { t.behind = Cutout.info(f.item).map { $0.score >= Cutout.fine } ?? false }
+            if way == .simple, names, p.shots[i].cells.count == 1, f.item.kind == .photo { t.behind = Cutout.info(f.item).map { $0.score >= Cutout.fine } ?? false }
         }
         p.titles.removeAll { $0.style == .chapter && $0.start < p.shots[i].end && $0.end > p.shots[i].start }
         p.titles.append(t)
         // a chapter that begins under the title still gets its name, on its next picture
-        if let ch = p.chapters.indices.first(where: { $0 == p.shots[i].chapter }), nIntro == 0, brief.chapterTitles, p.chapters.count > 1, i + 1 < p.shots.count, p.shots[i + 1].chapter == ch {
+        if let ch = p.chapters.indices.first(where: { $0 == p.shots[i].chapter }), names, nIntro == 0, brief.chapterTitles, p.chapters.count > 1, i + 1 < p.shots.count, p.shots[i + 1].chapter == ch {
             let a = p.shots[i + 1].start + 0.12 + (way == .letters ? 0.5 : 0), z = p.chapters[ch].to
             if z - a > 2 { var x = Title(text: p.chapters[ch].title, sub: p.chapters[ch].sub, start: a, duration: min(4.2, z - a - 0.2)); x.ruler = rulers[ch]; p.titles.append(x) }
         }
@@ -248,19 +251,22 @@ extension Director {
             guard !c.isVideo, seen.insert(c.item.id).inserted, !used.contains(c.item.id), c.item.aspect > 1.2, c.item.width > 3000, c.look.people + c.look.faces.count > 0 else { return false }
             let f = c.look.focus
             return f.w < 0.42 && f.h < 0.45 && f.cx > 0.2 && f.cx < 0.8 && f.y > 0.16 && f.y < 0.62
-        }.sorted { $0.score + 0.5 * $0.scenic > $1.score + 0.5 * $1.scenic }.prefix(28)
+        }.sorted { $0.score + 0.5 * $0.scenic > $1.score + 0.5 * $1.scenic }.prefix(hasty ? 14 : 28)
         var found: [(Double, Candidate, Double, Double)] = []
         let lock = NSLock(), list = Array(pool)
         DispatchQueue.concurrentPerform(iterations: list.count) { k in
             let c = list[k]
-            guard let u = try? Fetch.mid(c.item), let mt = Depth.matte(c.item, image: { ImageIOHelper.load(u, maxPixel: 1600, orientation: ImageIOHelper.previewOrientation(c.item)) }), let (hid, y) = Self.titleSpot(mt, look: c.look) else { return }
+            guard let u = try? Fetch.mid(c.item, pool: hasty ? NASPool.of(c.item, urgent: true) : nil), let mt = Depth.matte(c.item, image: { ImageIOHelper.load(u, maxPixel: 1600, orientation: ImageIOHelper.previewOrientation(c.item)) }), let (hid, y) = Self.titleSpot(mt, look: c.look) else { return }
             // a head in front of the letters is lovely; half a word gone is not
             let v = c.score + 0.5 * c.scenic + 0.3 * c.joy - abs(hid - 0.14) * 4.5 - (c.look.luma > 0.58 ? 0.6 : 0)
             lock.lock(); found.append((v, c, y, hid)); lock.unlock()
         }
         // the rough cut-out chose the place; the real one decides
-        for (_, c, y0, _) in found.sorted(by: { $0.0 > $1.0 }).prefix(6) {
-            guard let (g, info) = Cutout.matte(c.item, image: { (try? Fetch.big(c.item)).flatMap { ImageIOHelper.load($0, maxPixel: 6600, orientation: ImageIOHelper.previewOrientation(c.item)) } }), info.score >= 0.9 else { continue }
+        var best = Array(found.sorted { $0.0 > $1.0 }.prefix(6)); let t0 = Date()
+        if hasty { best = best.filter { Cutout.info($0.1.item) != nil } + best.filter { Cutout.info($0.1.item) == nil } }
+        for (_, c, y0, _) in best {
+            if hasty, -t0.timeIntervalSinceNow > 15, Cutout.info(c.item) == nil { break }
+            guard let (g, info) = Cutout.matte(c.item, image: { (try? Fetch.big(c.item, pool: self.hasty ? NASPool.of(c.item, urgent: true) : nil)).flatMap { ImageIOHelper.load($0, maxPixel: 6600, orientation: ImageIOHelper.previewOrientation(c.item)) } }), info.score >= 0.9 else { continue }
             let (hid, y) = Self.titleSpot(g, look: c.look) ?? (0.1, y0)
             if hid < 0.34 { return (c, y, hid) }
         }
@@ -271,24 +277,27 @@ extension Director {
     private func letters(_ p: inout Project, at i: Int, all: [Candidate], used: Set<String>) -> Bool {
         let s = p.shots[i], L = TitlePainter.windows(Title(text: brief.title, start: 0, duration: 1, style: .hero), .modern, aspect: p.aspect)
         let n = min(6, L.count); guard n >= 1, s.duration > 2.4 else { return false }
-        let pool = all.filter { $0.isVideo && $0.item.duration > s.duration + 1 && !used.contains($0.item.id) && $0.mates.isEmpty && $0.shake < 0.5 && $0.look.focus.w < 0.75 }.sorted { v($0) > v($1) }
+        var pool = all.filter { $0.isVideo && $0.item.duration > s.duration + 1 && !used.contains($0.item.id) && $0.mates.isEmpty && $0.shake < 0.5 && $0.look.focus.w < 0.75 }.sorted { v($0) > v($1) }
+        // the NAS takes a minute to get a video ready, so those that are come first
+        if hasty { let quick = pool.filter { Fetch.hasSkim($0.item) }; if Set(quick.map(\.item.id)).count >= n * 2 { pool = quick } }
         // a face has to fit into a stroke of a letter, or the letter cuts through it
         func v(_ c: Candidate) -> Double {
             let f = c.look.faces.first?.h ?? 0, fit = f == 0 ? -0.1 : f < 0.09 ? -0.05 : f <= 0.27 ? 0.55 : f < 0.36 ? 0 : -0.6
             return c.score + 0.3 * c.joy + 0.2 * c.scenic + fit - 0.25 * Double(max(0, c.look.faces.count - 1))
         }
         let a = all.first!.date, span = max(1, all.last!.date - a)
-        var pick: [Candidate] = [], ways: [String: [Box]] = [:]
+        var pick: [Candidate] = [], ways: [String: [Box]] = [:]; let t0 = Date()
         for k in 0..<n {
             func far(_ c: Candidate) -> Double { abs((c.date - a) / span - (Double(k) + 0.5) / Double(n)) }
             // the best ones from its part of the time, and unlike the ones before
-            let list = Array(pool.filter { c in !pick.contains { $0.item.id == c.item.id || Sight.alike($0.emb, c.emb) > 0.86 } }.sorted { v($0) - far($0) * 2.2 > v($1) - far($1) * 2.2 }.prefix(32))
+            let list = Array(pool.filter { c in !pick.contains { $0.item.id == c.item.id || Sight.alike($0.emb, c.emb) > 0.86 } }.sorted { v($0) - far($0) * 2.2 > v($1) - far($1) * 2.2 }.prefix(hasty ? 8 : 32))
             guard let first = list.first else { break }
             // of those, one whose face stays inside the letter while the clip runs
             let A = L[min(L.count - 1, k * L.count / n)]
             var good: Candidate?, paths: [String: [Box]] = [:]
-            for part in stride(from: 0, to: list.count, by: 8) where good == nil {
-                let some = Array(list[part..<min(list.count, part + 8)]); paths = Self.follow(some, duration: s.duration)
+            // each letter gets its share of the time when somebody is waiting
+            for part in stride(from: 0, to: list.count, by: hasty ? 4 : 8) where good == nil && !(hasty && -t0.timeIntervalSinceNow > 12 * Double(k + 1) / Double(n)) {
+                let some = Array(list[part..<min(list.count, part + (hasty ? 4 : 8))]).filter { !hasty || Fetch.hasSkim($0.item) }; paths = Self.follow(some, duration: s.duration, urgent: hasty)
                 good = some.first { c in paths[c.item.id].map { Self.fit($0, A, aspect: A.box.w * p.aspect / A.box.h, video: c.item.aspect) != nil } ?? false }
             }
             let b = good ?? list.first { $0.look.faces.isEmpty } ?? first
@@ -315,11 +324,11 @@ extension Director {
     }
 
     /// Where the main face is at the start, middle and end of a clip.
-    static func follow(_ cs: [Candidate], duration d: Double) -> [String: [Box]] {
+    static func follow(_ cs: [Candidate], duration d: Double, urgent: Bool = false) -> [String: [Box]] {
         var out: [String: [Box]] = [:]; let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: cs.count) { k in
             let c = cs[k], t0 = start(c, d)
-            guard let u = try? Fetch.skim(c.item) else { return }
+            guard let u = try? Fetch.skim(c.item, pool: urgent ? NASPool.of(c.item, urgent: true) : nil) else { return }
             let g = AVAssetImageGenerator(asset: AVURLAsset(url: u)); g.appliesPreferredTrackTransform = true; g.maximumSize = CGSize(width: 960, height: 960)
             g.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 8); g.requestedTimeToleranceAfter = g.requestedTimeToleranceBefore
             var way: [Box] = []

@@ -187,11 +187,11 @@ extension Director {
     // MARK: Smaller tricks
 
     /// People stepping out of photographs, time running backwards, a second that repeats on the beat.
-    func tricks(_ p: inout Project, _ c: [Candidate], _ slots: [Slot], _ m: MusicAnalysis, pieces: [Int: Piece], skip: Range<Int>?, q: (Double) -> Double) {
+    func tricks(_ p: inout Project, _ c: [Candidate], _ slots: [Slot], _ m: MusicAnalysis, pieces: [Int: Piece], skip: Range<Int>?, leaps: Set<Int> = [], q: (Double) -> Double) {
         guard flair > 0.12 else { return }
         var at = pieces.keys.map { slots[$0].start }
         func free(_ i: Int, _ gap: Double) -> Bool { at.allSatisfy { abs($0 - slots[i].start) > gap } }
-        func plain(_ i: Int) -> Bool { p.shots[i].layout == .full && p.shots[i].cells.count == 1 && p.shots[i].cells[0].burst.isEmpty && !(skip?.contains(i) ?? false) && !p.titles.contains { $0.style == .hero && $0.start < p.shots[i].end && $0.end > p.shots[i].start } }
+        func plain(_ i: Int) -> Bool { p.shots[i].layout == .full && p.shots[i].cells.count == 1 && p.shots[i].cells[0].burst.isEmpty && !(skip?.contains(i) ?? false) && !leaps.contains(i) && !p.titles.contains { $0.style == .hero && $0.start < p.shots[i].end && $0.end > p.shots[i].start } }
         let minutes = p.duration / 60, T = m.beatPeriod < 0.34 ? m.beatPeriod * 2 : m.beatPeriod
 
         // --- cut out of the photograph

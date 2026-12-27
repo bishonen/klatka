@@ -126,7 +126,7 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     @Published var chosen: Set<Int> = []
     @Published var titleID: UUID? { didSet { if titleID != nil, selected != nil { selected = nil } } }
     /// While a cut or the part of a clip is being changed: both sides of it are on screen.
-    struct Trim: Equatable { var slip: Bool; var shot: Int; var was: Double; var now: Double; var beat: Bool }
+    struct Trim: Equatable { var slip: Bool; var shot: Int; var was: Double; var now: Double; var beat: Bool; var gap: ClosedRange<Double>? }
     @Published var trim: Trim?
     @Published var zoom = 34.0
     @Published var skimming = true
@@ -134,6 +134,17 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     @Published var guides = false
     @Published var theatre = false
     @Published var help = false
+    /// When a shot gets shorter, a new picture takes the time instead of the shot next to it.
+    @Published var filling = Model.kept("filling", [true, false]) ?? true { didSet { keep("filling", filling) } }
+    /// The shot for which all of the material is on screen.
+    @Published var replacing: Int? { didSet { if replacing != nil { player.pause() } } }
+    /// Another beginning or ending is being made.
+    @Published var trying: String?
+    private var trial: (kind: String, base: Project, made: Project)?
+    /// Which shots the storyboard and the timeline show; the others step back.
+    @Published var only = Only.all
+    /// How far a clip jumps ahead; nil goes by what is worth seeing, one to three seconds.
+    @Published var ahead: Double?
     @Published var photos = true { didSet { refilter() } }
     @Published var videos = true { didSet { refilter() } }
     /// Pictures from chats, if there are any.
@@ -315,6 +326,8 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
         let settings = mat
         busy = ("Looking through \(mine.count.formatted()) pictures and videos", 0)
         enough = TokenBox(); let stop = enough; stopSeeing()
+        // the film before may still be getting its originals; the new one shouldn't have to queue behind them
+        fetchStop.stop = true; originals = nil; working = nil
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 var an = known
@@ -334,13 +347,16 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
                 p.material = settings
                 let done = p
                 await MainActor.run { self?.busy = nil; self?.made(done, again: again) }
-            } catch { await MainActor.run { self?.busy = nil; self?.error = "\(error)" } }
+            } catch { await MainActor.run { self?.busy = nil; self?.error = "\(error)"; self?.fetchOriginals() } }
         }
     }
 
     func another() { if let m = project?.material { adopt(m) }; brief.seed = brief.seed &+ 1; make(again: true) }
     /// The same film with other choices (opening, pace, ending …); the seed stays, so most of it stays the same.
     func recut(_ change: (inout Brief) -> Void) { if let m = project?.material { adopt(m) }; change(&brief); make(again: true) }
+
+    /// The same film with the choices that are in the panel now.
+    func apply(another: Bool = false) { let b = brief; recut { let s = $0.seed; $0 = b; $0.seed = another ? s &+ 1 : s } }
 
     private func made(_ p: Project, again: Bool) {
         player.pause()
@@ -354,7 +370,7 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     private func show(_ p: Project) {
         if let old = project { undo.append(old) }
         redo = []
-        selected = nil; titleID = nil; project = p; mode = .film
+        selected = nil; titleID = nil; replacing = nil; only = .all; trial = nil; project = p; mode = .film
         player.seek(0)
         if player.view == nil || zoom > 60 { zoom = 34 }
         fetchOriginals()
@@ -547,11 +563,150 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     }
     func remove(_ i: Int) { edit { take(&$0, i) }; selected = nil }
     private func take(_ p: inout Project, _ i: Int) {
+        defer { if p.shots.indices.contains(max(0, i - 1)) { p.shots[max(0, i - 1)].stretch() } }
         guard p.shots.count > 1, p.shots.indices.contains(i) else { return }
         let s = p.shots.remove(at: i)
         // a flight into the letters needs the letters
         if s.layout == .letters, p.shots.indices.contains(i), p.shots[i].transition.kind == .into { p.shots[i].transition = Transition() }
         if i > 0 { p.shots[i - 1].duration += s.duration } else { p.shots[0].start = 0; p.shots[0].duration += s.duration }
+    }
+
+    // --- how long a shot lasts
+    /// Anything shorter isn't worth a picture of its own.
+    static let least = 0.4
+    /// Whether the time a shot gives up goes to a new picture. A picture that already fills such a gap just gets longer.
+    func fills(_ p: Project, next k: Int, gap: Double) -> Bool { filling && gap >= Self.least && !(p.shots.indices.contains(k) && p.shots[k].why.lowercased() == Director.filler) }
+    /// A new picture in the time that shot `i` gives up at one end.
+    private func room(_ p: Project, _ t: Double, _ i: Int, front: Bool) -> (Project, Int)? {
+        var q = p; let c = p.shots[i].chapter
+        for s in [stock(.chapter, c), stock(.film)] { if let k = Director.make(room: t, &q, shot: i, front: front, items: s, analyses: analyses) { return (q, k) } }
+        return nil
+    }
+    func setLength(_ i: Int, _ d: Double) {
+        guard let p = project, p.shots.count > 1, p.shots.indices.contains(i) else { return }
+        let s = p.shots[i], d = max(0.3, (d * p.fps).rounded() / p.fps), last = i == p.shots.count - 1
+        if d < s.duration - 0.01 {
+            let gap = s.duration - d, t = last ? s.start + gap : s.start + d, k = last ? i - 1 : i + 1
+            if fills(p, next: k, gap: gap), let (q, n) = room(p, t, i, front: last) { edit { $0 = q }; selected = n <= i ? i + 1 : i; fetchOriginals(); return }
+            edit { q in
+                q.shots[i].duration = d; if last { q.shots[i].start = t } else { q.shots[k].start = t }
+                q.shots[k].duration += gap; q.shots[i].settle(); q.shots[k].stretch()
+            }
+        } else if d > s.duration + 0.01 {
+            // takes its time from what follows (the last one: from what comes before); a shot that would be left with nothing goes
+            edit { q in
+                if last {
+                    var i = i, t = q.shots[i].end - d
+                    while i > 1, q.shots[i - 1].start > t - 0.3, !q.shots[i - 1].locked { q.shots.remove(at: i - 1); i -= 1 }
+                    t = max(t, q.shots[i - 1].start + 0.3); let end = q.shots[i].start + q.shots[i].duration
+                    q.shots[i - 1].duration = t - q.shots[i - 1].start; q.shots[i].start = t; q.shots[i].duration = end - t; q.shots[i - 1].settle(); q.shots[i].stretch()
+                } else {
+                    var t = q.shots[i].start + d
+                    while i + 2 < q.shots.count, q.shots[i + 1].end < t + 0.3, !q.shots[i + 1].locked { q.shots.remove(at: i + 1) }
+                    t = min(t, q.shots[i + 1].end - 0.3); let end = q.shots[i + 1].end
+                    q.shots[i].duration = t - q.shots[i].start; q.shots[i + 1].start = t; q.shots[i + 1].duration = end - t; q.shots[i].stretch(); q.shots[i + 1].settle()
+                }
+            }
+            selected = min(i, project!.shots.count - 1)
+        }
+        fetchOriginals()
+    }
+    /// How long a shot would be with its end on a beat further on or back.
+    func length(_ i: Int, beats n: Int) -> Double? {
+        guard let p = project, let b = p.music?.beats, !b.isEmpty, p.shots.indices.contains(i) else { return nil }
+        let s = p.shots[i], last = i == p.shots.count - 1, edge = last ? s.start : s.end
+        guard let k = b.indices.min(by: { abs(b[$0] - edge) < abs(b[$1] - edge) }) else { return nil }
+        // not quite on a beat: the first step goes to the next one
+        let off = b[k] - edge, j = last ? k - n : k + n, m = abs(off) > 0.06 && (off > 0) == (last ? n < 0 : n > 0) ? (last ? j + n.signum() : j - n.signum()) : j
+        guard b.indices.contains(m) else { return nil }
+        let d = last ? s.end - b[m] : b[m] - s.start; return d > 0.25 ? d : nil
+    }
+    func longer(_ i: Int, beats n: Int) { if let d = length(i, beats: n) { setLength(i, d) } }
+    /// A cut was let go after dragging. `left`: the shot before it was held by its end, otherwise the one after it by its beginning.
+    func settleCut(_ i: Int, left: Bool, plain: Bool) {
+        guard let base = undo.last, let now = project, base.shots.count == now.shots.count, now.shots.indices.contains(i), i > 0 else { return }
+        let a = base.shots[i].start, b = now.shots[i].start
+        if !plain, left ? b < a : b > a, fills(base, next: left ? i : i - 1, gap: abs(b - a)), let (q, k) = room(base, b, left ? i - 1 : i, front: !left) { replace(q); selected = k; return }
+        nudge { $0.shots[i].settle(); $0.shots[i - 1].settle(); $0.shots[i].stretch(); $0.shots[i - 1].stretch() }
+    }
+
+    // --- looking only at photos or only at videos
+    enum Only: String, CaseIterable { case all = "All", photos = "Photos", videos = "Videos", locked = "Locked" }
+    func shows(_ s: Shot) -> Bool { switch only { case .all: true; case .photos: !s.film; case .videos: s.film; case .locked: s.locked } }
+    func chooseShown() { guard let p = project else { return }; let k = p.shots.indices.filter { shows(p.shots[$0]) }; guard let f = k.first else { return }; selected = f; chosen = Set(k) }
+
+    // --- one clip that jumps ahead
+    func leap(_ i: Int, _ n: Int) {
+        guard var p = project, p.shots.indices.contains(i) else { return }
+        let a = Director.join(&p, shot: i)
+        if n > 1, !Director.leap(&p, shot: a, pieces: n, ahead: ahead, analyses: analyses) { error = "This clip is too short to jump \(n - 1) \(n == 2 ? "time" : "times"), or the shot is. Try fewer pieces or a longer shot."; return }
+        edit { $0 = p }; selected = a; player.seek(p.shots[a].start); fetchOriginals()
+    }
+
+    // --- everything a film could be made of
+    enum Scope: String, CaseIterable { case chapter = "Chapter", film = "Film", all = "Library" }
+    /// The material of this chapter, of the time the film is about, or of the whole folder.
+    func stock(_ s: Scope, _ chapter: Int? = nil) -> [MediaItem] {
+        guard let p = project, s != .all else { return items }
+        if s == .chapter, let c = chapter { guard let d = Director.days(p, chapter: c) else { return [] }; return stock(.film).filter { d.contains($0.date) } }
+        if let m = p.material {
+            let a = (m.from / Self.day).rounded(.down) * Self.day, b = ((m.to / Self.day).rounded(.down) + 1) * Self.day, f = Set(m.folders)
+            return items.filter { $0.date >= a && $0.date < b && (f.isEmpty || f.contains($0.album)) && (m.chats ?? true || !chats.contains($0.id)) }
+        }
+        let d = p.shots.flatMap { $0.cells.map(\.item.date) }; guard let a = d.min(), let b = d.max() else { return [] }
+        return items.filter { $0.date >= a - Self.day && $0.date <= b + Self.day }
+    }
+    /// What could take the place of a shot, the best first.
+    func fits(_ i: Int, _ s: Scope, _ kind: MediaKind?) async -> [Fit] {
+        guard let p = project, p.shots.indices.contains(i) else { return [] }
+        let l = stock(s, p.shots[i].chapter), an = analyses
+        return await Task.detached(priority: .userInitiated) { Director.fitting(p, shot: i, items: l, analyses: an, kind: kind) }.value
+    }
+    /// Gives half the time of a shot to the picture that suits best after it.
+    func add(after i: Int) {
+        guard let p = project, p.shots.indices.contains(i), let x = middle(p, i), let (q, k) = room(p, x, i, front: false) else { error = "This shot is too short to share its time, or there is nothing new to show."; return }
+        edit { $0 = q }; selected = k; fetchOriginals()
+    }
+    /// Other pictures for some shots; with a kind, only for those of the other kind.
+    func renew(_ which: [Int], _ kind: MediaKind?) {
+        guard var p = project, let f = which.first else { return }
+        let c = Set(which.map { p.shots[$0].chapter }), near = c.count == 1 ? stock(.chapter, p.shots[f].chapter) : [], keep = chosen, first = selected
+        var n = near.isEmpty ? 0 : Director.renew(&p, shots: which, items: near, analyses: analyses, kind: kind)
+        if n == 0 { n = Director.renew(&p, shots: which, items: stock(.film), analyses: analyses, kind: kind) }
+        guard n > 0 else { error = kind == .video ? "There are no more videos from this time that aren't in the film yet." : "Nothing here can be changed: the shots are locked, are made of several pictures, or there is nothing else."; return }
+        edit { $0 = p }; if let first { selected = first; chosen = keep }; fetchOriginals()
+    }
+    func move(chapter c: Int, by n: Int) { guard var p = project, Director.move(&p, chapter: c, by: n) else { return }; edit { $0 = p }; selected = nil; fetchOriginals() }
+
+    // --- beginning and ending
+    func begin(_ w: Opening) {
+        attempt("begin", [.behind, .trace].contains(w) ? "Cutting people out. The first time can take half a minute." : "Making “\(w.title)”") { try Director.reopen(&$0, as: w, items: $1, analyses: $2) } then: { m in
+            m.brief.opening = w; if let p = m.project, let t = p.titles.first(where: { $0.style == .hero }), let i = p.shotIndex(at: t.start + 0.05) { if m.selected != nil { m.selected = i }; m.player.seek(p.shots[i].start) } }
+    }
+    func finish(_ e: Ending) {
+        attempt("end", "Making “\(e.title)”") { try Director.end(&$0, as: e, items: $1, analyses: $2) } then: { m in
+            m.brief.ending = e; m.brief.wall = e != .simple; if let p = m.project { if m.selected != nil { m.selected = p.shots.count - 1 }; m.player.seek(max(0, p.shots.last!.start - (e == .simple ? 4 : 1))) } }
+    }
+    /// Tries something that may take a moment. Whoever looks at one way after the other always starts from the same film.
+    private func attempt(_ kind: String, _ say: String, _ f: @escaping @Sendable (inout Project, [MediaItem], Director.Seen) throws -> Void, then: @escaping (Model) -> Void) {
+        guard let now = project, trying == nil else { return }
+        func same(_ a: Project, _ b: Project) -> Bool { a.shots == b.shots && a.titles == b.titles }
+        let base = trial.flatMap { $0.kind == kind && same($0.made, now) ? $0.base : nil } ?? now
+        // whatever is being fetched in the background waits until this is done
+        fetchStop.stop = true; originals = nil; working = nil
+        player.pause(); trying = say; let l = stock(.film), an = analyses
+        Task {
+            let r = await Task.detached(priority: .userInitiated) { Result { var p = base; try f(&p, l, an); return p } }.value
+            trying = nil
+            // whoever changed something in the meantime keeps that
+            guard let p = project, same(p, now) else { fetchOriginals(); return }
+            switch r {
+            case .success(var q):
+                q.look = now.look; q.design = now.design; q.musicGain = now.musicGain; q.effects = now.effects
+                trial = (kind, base, q); edit { $0 = q }; then(self); fetchOriginals(); player.play()
+            case .failure(let e): error = "\(e)"; fetchOriginals()
+            }
+        }
     }
     private func middle(_ p: Project, _ i: Int) -> Double? {
         let s = p.shots[i], x = beat(s.start + s.duration / 2)
@@ -748,8 +903,12 @@ final class TokenBox: @unchecked Sendable { var stop = false }
 
     /// There is a soundtrack to play.
     var ready: Bool { mix != nil }
+    /// Mixing blocks its thread while it reads the song, so it stays away from the few threads that Swift's tasks share: a dozen quick edits
+    /// used to occupy all of them, and then the decoder had none left to finish on. One at a time, and only the newest. Fetching voices has its own line.
+    private static let mixing = [DispatchQueue(label: "klatka.mix", qos: .userInitiated), DispatchQueue(label: "klatka.mix.fetch", qos: .userInitiated)]
+    private var mixStop = TokenBox()
     private func remix() {
-        mixTask?.cancel()
+        mixTask?.cancel(); mixStop.stop = true; let stop = TokenBox(); mixStop = stop
         guard let p = project else { return }
         let fmt = fmt; preparing = mix == nil
         mixTask = Task { [weak self] in
@@ -757,13 +916,14 @@ final class TokenBox: @unchecked Sendable { var stop = false }
             // First with what is on this Mac, so there is something to hear at once. Voices still on the NAS follow.
             for wait in [false, true] {
                 if Task.isCancelled { return }
-                let r: (AVAudioPCMBuffer, Int)? = await Task.detached(priority: .userInitiated) {
+                let r: (AVAudioPCMBuffer, Int)? = await withCheckedContinuation { done in Self.mixing[wait ? 1 : 0].async { done.resume(returning: {
+                    if stop.stop { return nil }
                     var missing = 0
                     guard let m = try? Mixer.mix(p, final: false, wait: wait, missing: &missing), let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(m[0].count)) else { return nil }
                     b.frameLength = b.frameCapacity
                     for c in 0..<2 { m[c].withUnsafeBufferPointer { b.floatChannelData![c].update(from: $0.baseAddress!, count: m[c].count) } }
                     return (b, missing)
-                }.value
+                }()) } }
                 guard !Task.isCancelled, let self else { return }
                 self.preparing = false
                 guard let r else { return }

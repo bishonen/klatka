@@ -109,6 +109,7 @@ do {
         if let e = opt("ending").flatMap(Ending.init) { b.ending = e }
         if let x = opt("flair").flatMap(Double.init) { b.flair = x }
         if let x = opt("upright").flatMap(Upright.init) { b.upright = x }
+        if let x = opt("video").flatMap(Double.init) { b.video = min(1, max(0, x)) }
         if let s = opt("size")?.split(separator: "x").compactMap({ Int($0) }), s.count == 2 { b.width = s[0]; b.height = s[1] }
         let items = picked(cat), an = cat.analyses(Set(items.map(\.id)))
         let mu = try MusicAnalyzer.analyze(URL(fileURLWithPath: opt("music")!))
@@ -120,6 +121,21 @@ do {
         for (k, c) in p.chapters.enumerated() { let s = p.shots.filter { $0.chapter == k }; print("  \(f(c.from, 1))–\(f(c.to, 1))  \(c.title) · \(c.sub)  [\(s.count) shots, \(s.filter { $0.item.kind == .video }.count) video, \(s.filter { $0.layout == .trio }.count) trio]") }
         if flag("list") { for s in p.shots { print("   \(f(s.start, 2)) \(f(s.duration, 2)) \(s.transition.kind.rawValue) \(s.item.path) \(s.cells[0].burst.isEmpty ? "" : "burst\(s.cells[0].burst.count)") \(s.sound > 0 ? "♪" : "") \(s.layout.rawValue)\(s.pop != nil ? " POP" : "") \(s.cells[0].play.rawValue) — \(s.why)") } }
         try p.save(URL(fileURLWithPath: opt("out") ?? "project.json"))
+    case "change":
+        // klatka change --project a.klatka --out b.klatka [--opening trace] [--ending prints] [--chapter 1 --move 1 | --renew video|photo|any] [--jump 12 --pieces 5 --ahead 1.5] [--shorten 9 --to 1.2]
+        var p = try Project.load(URL(fileURLWithPath: opt("project")!)); let was = p, cat = try Catalog(), m = p.material
+        let items = m.map { m in Importer.dedupe(cat.items(from: m.from, to: m.to + 86400)) } ?? picked(cat), an = cat.analyses(Set(items.map(\.id))), t0 = Date()
+        if let o = opt("opening").flatMap(Opening.init) { try Director.reopen(&p, as: o, items: items, analyses: an) }
+        if let e = opt("ending").flatMap(Ending.init) { try Director.end(&p, as: e, items: items, analyses: an) }
+        if let c = opt("chapter").flatMap({ Int($0) }) {
+            if let k = opt("move").flatMap({ Int($0) }) { print(Director.move(&p, chapter: c, by: k) ? "moved" : "can't move there") }
+            if let k = opt("renew") { print(Director.renew(&p, shots: p.shots.indices.filter { p.shots[$0].chapter == c }, items: items, analyses: an, kind: MediaKind(rawValue: k)), "shots changed") }
+        }
+        if let i = opt("jump").flatMap({ Int($0) }) { print(Director.leap(&p, shot: i - 1, pieces: opt("pieces").flatMap { Int($0) } ?? 4, ahead: opt("ahead").flatMap(Double.init), analyses: an) ? "cut into pieces" : "too short for that") }
+        if let i = opt("shorten").flatMap({ Int($0) }), let d = opt("to").flatMap(Double.init), p.shots.indices.contains(i - 1) { print(Director.make(room: p.shots[i - 1].start + d, &p, shot: i - 1, front: false, items: items, analyses: an).map { "new shot \($0 + 1): \(p.shots[$0].item.path)" } ?? "nothing fits there") }
+        let whole = zip(p.shots, p.shots.dropFirst()).allSatisfy { abs($0.end - $1.start) < 0.002 } && p.shots.allSatisfy { $0.duration > 0.15 } && abs(p.duration - was.duration) < 0.01
+        print("\(whole ? "ok" : "BROKEN"): \(was.shots.count) → \(p.shots.count) shots, \(f(p.duration, 1)) s, opens with \(Director.opening(of: p)?.rawValue ?? "no title"), ends with \(Director.ending(of: p).rawValue), \(f(-t0.timeIntervalSinceNow, 1)) s")
+        try p.save(URL(fileURLWithPath: opt("out") ?? "project.json")); if !whole { exit(1) }
     case "sheet":
         // contact sheet: one frame per shot (or --times a,b,c)
         let p = try Project.load(URL(fileURLWithPath: opt("project")!))
@@ -237,6 +253,8 @@ do {
         Making films without the app
           klatka analyze --from 2026-07-01 --to 2026-07-14
           klatka make --from 2026-07-01 --to 2026-07-14 --music song.mp3 --title "Summer" --out summer.klatka
+          klatka change --project summer.klatka --out other.klatka [--opening behind|letters|simple|split|trace|beat|rewind] [--ending wall|prints|rewind|simple]
+                 [--jump 12 --pieces 4 --ahead 2]  [--shorten 9 --to 1.2]  [--chapter 1 --renew video|photo|any | --move -1|1]
           klatka render --project summer.klatka --out summer.mp4
                  --height 480|720|1080|1440|2160 (the shorter side)     --fps 24|25|30|50|60
         """)
