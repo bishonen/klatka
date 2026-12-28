@@ -34,6 +34,8 @@ About a thousand free songs are built in as a list, by Scott Buckley, Kevin MacL
 
 Several folders are no problem: each keeps its own catalogue, and you switch between them in a menu. New photos are found when Klatka opens. Only folders that changed since the last time are listed, so with 100,000 files on a NAS that takes under a second. The library (⌘4) shows what is in a folder, what Klatka sees in a picture, which films use it and how much space everything takes. Whatever you delete there is a copy on your Mac, never a photo.
 
+A memory card can be used just once. Klatka notices when you put one in and offers it. It shows only what is on the card at that moment, so nothing from last time turns up after you have emptied it. A film from a card keeps copies of its pictures, and Klatka tells you when the card can come out. "Use a Folder Once…" does the same with any other folder.
+
 ![The library with one video chosen](docs/library.jpg)
 
 ## What you need

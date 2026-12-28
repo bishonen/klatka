@@ -101,7 +101,7 @@ do {
         let cat = try Catalog()
         var b = Brief()
         b.title = opt("title") ?? ""; b.subtitle = opt("subtitle") ?? ""
-        b.length = opt("length").flatMap(Double.init); b.look = opt("look") ?? "Portra"
+        b.length = opt("length").flatMap(Double.init); b.late = flag("late"); b.look = opt("look") ?? "Portra"
         b.seed = opt("seed").flatMap(UInt64.init) ?? 1; b.pace = opt("pace").flatMap(Double.init) ?? 0.5
         if let l = opt("lang").flatMap(FilmLanguage.init) { b.language = l }
         if let o = opt("opening").flatMap(Opening.init) { b.opening = o }
@@ -253,6 +253,7 @@ do {
         Making films without the app
           klatka analyze --from 2026-07-01 --to 2026-07-14
           klatka make --from 2026-07-01 --to 2026-07-14 --music song.mp3 --title "Summer" --out summer.klatka
+                 --length 75     --late (skips the quiet start of the song)
           klatka change --project summer.klatka --out other.klatka [--opening behind|letters|simple|split|trace|beat|rewind] [--ending wall|prints|rewind|simple]
                  [--jump 12 --pieces 4 --ahead 2]  [--shorten 9 --to 1.2]  [--chapter 1 --renew video|photo|any | --move -1|1]
           klatka render --project summer.klatka --out summer.mp4

@@ -8,7 +8,7 @@ public enum Storage {
     /// Working copies, in the cache folder. Each file starts with the id of the picture it belongs to.
     public static let kinds: [Kind] = [
         .init(id: "previews", title: "Previews", about: "Photos in medium size and small copies of videos. Used for searching, choosing and editing.", after: "They are fetched again when needed. Editing starts slower until then.", folders: ["mid", "skim"]),
-        .init(id: "originals", title: "Originals for your films", about: "Full-size photos and the seconds of video that appear in films.", after: "They are fetched again when you open or export a film.", folders: ["big", "clips"]),
+        .init(id: "originals", title: "Originals for your films", about: "Full-size photos and the seconds of video that appear in films.", after: "They are fetched again when you open or export a film. What films took from memory cards stays, because it may exist nowhere else.", folders: ["big", "clips"]),
         .init(id: "made", title: "Worked out on this Mac", about: "Thumbnails, depth, cut-out people and steadied video.", after: "It is worked out again when needed, which takes a while for films with many cut-outs.", folders: ["thumbs", "depth", "matte", "cut", "steady"]),
     ]
     public struct Report: Sendable {
@@ -46,11 +46,11 @@ public enum Storage {
 
     /// Deletes working copies: of one kind, of some pictures, or everything but some pictures. Returns the bytes that are free now.
     @discardableResult public static func clear(kinds which: Set<String>? = nil, only: Set<String>? = nil, except: Set<String> = []) -> Int {
-        var n = 0; let root = Catalog.cache.standardizedFileURL.path + "/"
+        var n = 0; let root = Catalog.cache.standardizedFileURL.path + "/", kept = which?.contains("originals") ?? true ? Cards.kept() : []
         for k in kinds where which?.contains(k.id) ?? true { for d in k.folders { for u in list(Catalog.cache.appendingPathComponent(d)) {
             let i = id(u.lastPathComponent)
             // only what lies in Klatka's own cache folder, whatever the names say
-            guard u.standardizedFileURL.path.hasPrefix(root), only?.contains(i) ?? true, !except.contains(i) else { continue }
+            guard u.standardizedFileURL.path.hasPrefix(root), only?.contains(i) ?? true, !except.contains(i), k.id != "originals" || !kept.contains(i) else { continue }
             let s = size(u); if (try? FileManager.default.removeItem(at: u)) != nil { n += s }
         } } }
         return n

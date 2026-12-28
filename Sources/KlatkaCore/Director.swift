@@ -16,6 +16,8 @@ public struct Brief: Codable, Sendable, Equatable {
     public var fps = 30.0
     /// Wanted length in seconds; nil plays the whole song.
     public var length: Double?
+    /// Leaves out the quiet beginning of the song.
+    public var late = false
     public var look = "Portra"
     /// 0 calm … 1 hectic, 0.5 follows the music.
     public var pace = 0.5
@@ -45,7 +47,7 @@ public struct Brief: Codable, Sendable, Equatable {
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self); let z = Brief()
         title = c.or(.title, z.title); subtitle = c.or(.subtitle, z.subtitle); width = c.or(.width, z.width); height = c.or(.height, z.height); fps = c.or(.fps, z.fps)
-        length = c.or(.length, nil); look = c.or(.look, z.look); pace = c.or(.pace, z.pace); seed = c.or(.seed, z.seed); language = c.or(.language, z.language)
+        length = c.or(.length, nil); late = c.or(.late, false); look = c.or(.look, z.look); pace = c.or(.pace, z.pace); seed = c.or(.seed, z.seed); language = c.or(.language, z.language)
         chapterTitles = c.or(.chapterTitles, true); originalSound = c.or(.originalSound, true); must = c.or(.must, []); never = c.or(.never, [])
         design = c.or(.design, z.design); opening = c.or(.opening, z.opening); wall = c.or(.wall, true); effects = c.or(.effects, z.effects)
         flair = c.or(.flair, z.flair); ending = c.or(.ending, z.ending); numbers = c.or(.numbers, z.numbers); upright = c.or(.upright, z.upright); video = c.or(.video, z.video)
@@ -702,7 +704,7 @@ public final class Director {
         var p = Project()
         p.width = brief.width; p.height = brief.height; p.fps = brief.fps; p.look = .named(brief.look); p.title = brief.title
         p.musicPath = musicPath
-        p.musicEdits = brief.length.map { MusicFitter.fit(src, target: $0) } ?? [.init(sourceStart: 0, duration: src.duration)]
+        p.musicEdits = MusicFitter.edits(src, length: brief.length, late: brief.late)
         let m = MusicFitter.apply(p.musicEdits, to: src)
         p.music = m
         for i in items { let s = folderSpan[i.folder] ?? (i.date, i.date); folderSpan[i.folder] = (min(s.0, i.date), max(s.1, i.date)) }

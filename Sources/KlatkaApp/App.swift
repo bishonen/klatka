@@ -185,12 +185,14 @@ struct MaterialView: View {
                     TextField("Describe what you're looking for, e.g. “child on a scooter” or “sunset by the sea”", text: $model.query).textFieldStyle(.plain).font(.system(size: 14))
                     Text("\(model.shown.count.formatted())").font(Ink.edge(11)).foregroundStyle(Ink.amber)
                 }.padding(.horizontal, 16).frame(height: 44).background(Ink.panel.opacity(0.5))
-                Grid(model: model)
+                Grid(model: model).dropDestination(for: URL.self) { l, _ in guard let u = l.first(where: \.hasDirectoryPath) else { return false }; model.useOnce(u); return true }
                 HStack(spacing: 12) {
                     Text(model.indexing ?? model.status)
                     if model.indexing == nil { Button("Look for new files") { model.lookForNew() }.buttonStyle(.plain).foregroundStyle(Ink.amber) } else { ProgressView().controlSize(.mini) }
                     if let s = model.seeingNow { Text("Looking at \(s.0.formatted()) of \(s.1.formatted())").monospacedDigit(); Button("Stop") { model.stopSeeing() }.buttonStyle(.plain).foregroundStyle(Ink.amber) }
-                    Spacer(); Text("Click to make sure a picture is used, ⌥-click to keep it out") }.font(.system(size: 11)).foregroundStyle(Ink.dim).padding(.horizontal, 16).frame(height: 28)
+                    Spacer()
+                    if !model.must.isEmpty || !model.never.isEmpty { Text("\(model.must.count) pinned, \(model.never.count) kept out").monospacedDigit(); Button("Clear") { model.must = []; model.never = [] }.buttonStyle(.plain).foregroundStyle(Ink.amber) }
+                    Text("Click to make sure a picture is used, ⌥-click to keep it out. Right-click for more") }.font(.system(size: 11)).foregroundStyle(Ink.dim).padding(.horizontal, 16).frame(height: 28)
             }
             BriefPanel(model: model).frame(width: 300).background(Ink.panel)
         }
@@ -203,16 +205,18 @@ struct Sources: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 PlaceMenu(model: model)
+                CardNotes(model: model)
                 if !model.films.isEmpty { FilmList(model: model) }
                 VStack(alignment: .leading, spacing: 8) {
                     Text("When").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.dim)
                     HStack { DatePicker("", selection: $model.from, displayedComponents: .date).labelsHidden(); Text("to").foregroundStyle(Ink.dim); DatePicker("", selection: $model.to, displayedComponents: .date).labelsHidden() }
                         .environment(\.timeZone, TimeZone(identifier: "UTC")!)
+                    DayPicker(model: model)
                     HStack(spacing: 14) { Toggle("Photos", isOn: $model.photos); Toggle("Videos", isOn: $model.videos); if !model.chats.isEmpty { Toggle("WhatsApp", isOn: $model.fromChats) } }.toggleStyle(.checkbox).font(.system(size: 12))
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Found in your library").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.dim)
-                    if model.suggestions.isEmpty { Text("Sorting pictures into occasions…").font(.system(size: 12)).foregroundStyle(Ink.faint) }
+                    if model.suggestions.isEmpty { Text(model.seeingNow != nil || model.indexing != nil || model.everything.contains { model.analyses[$0.id] != nil } ? "Sorting pictures into occasions…" : "Occasions appear once the pictures have been looked at.").font(.system(size: 12)).foregroundStyle(Ink.faint) }
                     ForEach(model.suggestions) { s in
                         Button { model.use(s) } label: {
                             HStack(spacing: 10) {
@@ -223,15 +227,15 @@ struct Sources: View {
                         }.buttonStyle(.plain)
                     }
                 }
-                VStack(alignment: .leading, spacing: 6) {
+                if model.albums.count > 1 { VStack(alignment: .leading, spacing: 6) {
                     HStack { Text("Folders").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.dim); Spacer(); if !model.folders.isEmpty { Button("All") { model.folders = [] }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Ink.amber) } }
                     ForEach(model.albums, id: \.name) { a in
                         let on = model.folders.contains(a.name)
                         Button { if on { model.folders.remove(a.name) } else { model.folders.insert(a.name) } } label: {
-                            HStack { Image(systemName: on ? "checkmark.square.fill" : "square").foregroundStyle(on ? Ink.amber : Ink.faint); Text(a.name).lineLimit(1); Spacer(); Text(a.count.formatted()).foregroundStyle(Ink.faint) }.font(.system(size: 12)).contentShape(.rect)
+                            HStack { Image(systemName: on ? "checkmark.square.fill" : "square").foregroundStyle(on ? Ink.amber : Ink.faint); Text(a.name.isEmpty ? "Not in a folder" : a.name).lineLimit(1); Spacer(); Text(a.count.formatted()).foregroundStyle(Ink.faint) }.font(.system(size: 12)).contentShape(.rect)
                         }.buttonStyle(.plain)
                     }
-                }
+                } }
             }.padding(16)
         }
     }
@@ -253,6 +257,18 @@ struct Grid: View {
                         .onTapGesture {
                             if NSEvent.modifierFlags.contains(.option) { model.must.remove(m.id); if no { model.never.remove(m.id) } else { model.never.insert(m.id) } }
                             else { model.never.remove(m.id); if use { model.must.remove(m.id) } else { model.must.insert(m.id) } }
+                        }
+                        .contextMenu {
+                            let d = (m.date / Model.day).rounded(.down) * Model.day
+                            Button("Only This Day") { model.only(d) }
+                            Button("From This Day On") { model.from = Date(timeIntervalSince1970: d) }
+                            Button("Up to This Day") { model.to = Date(timeIntervalSince1970: d) }
+                            Button("All Days") { model.everyDay() }
+                            Divider()
+                            Button("Keep This Day Out of the Film") { let l = Set(model.everything.filter { $0.date >= d && $0.date < d + Model.day }.map(\.id)); model.must.subtract(l); model.never.formUnion(l) }
+                            Button("Keep Out Everything Before This") { let l = Set(model.everything.filter { $0.date < m.date }.map(\.id)); model.must.subtract(l); model.never.formUnion(l) }
+                            Divider()
+                            Button("Never Use in Any Film") { model.keepOut([m], true) }
                         }
                         .help(m.path + "\n" + Date(timeIntervalSince1970: m.date).formatted(Date.FormatStyle(date: .long, time: .shortened, timeZone: TimeZone(identifier: "UTC")!)))
                 }
@@ -279,6 +295,7 @@ struct BriefPanel: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Toggle("The whole song", isOn: $model.wholeSong).toggleStyle(.checkbox)
                             if !model.wholeSong { HStack { Slider(value: $model.seconds, in: 20...240, step: 5); Text(clock(model.seconds)).font(Ink.edge(12)).foregroundStyle(Ink.amber).frame(width: 40) } }
+                            Toggle("Skip the quiet start of the song", isOn: $model.brief.late).toggleStyle(.checkbox).help("Begins shortly before the song opens up. Silence at the start is always left out.")
                         }
                     }
                     Row("Photos and videos") { VStack(spacing: 2) { Slider(value: $model.brief.video, in: 0...1); HStack { Text("Mostly photos"); Spacer(); Text("Mostly videos") }.font(.system(size: 10)).foregroundStyle(Ink.faint) } }.help("Long videos are used more than once, each time another part. Some jump ahead on the beat.")

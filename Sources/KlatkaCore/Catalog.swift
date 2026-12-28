@@ -28,11 +28,14 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
     public var midLength: Int?
     /// DJI low-resolution twin.
     public var proxy: String?
+    /// On a card: size and time of the file, because another one may get its name later.
+    public var stamp: String?
 
     public var isLocal: Bool { path.hasPrefix("/") }
     public var name: String { (path as NSString).lastPathComponent }
     public var folder: String { (path as NSString).deletingLastPathComponent }
-    public var album: String { path.split(separator: "/").first.map(String.init) ?? "" }
+    /// The first folder; nothing for files that lie in no folder.
+    public var album: String { let p = path.split(separator: "/"); return p.count > 1 ? String(p[0]) : "" }
     public var isRaw: Bool { ["nef", "arw", "dng", "cr2"].contains((path as NSString).pathExtension.lowercased()) }
     public var portrait: Bool { height > width }
     /// Sent in a chat: smaller than the original, and often taken by somebody else.
@@ -137,7 +140,8 @@ public final class Catalog: @unchecked Sendable {
         }
         let limit = min(most, (free + sum) / 3)
         guard sum > limit else { return }
-        for f in files.sorted(by: { $0.2 < $1.2 }) where sum > limit * 8 / 10 { try? FileManager.default.removeItem(at: f.0); sum -= f.1 }
+        let kept = Cards.kept()
+        for f in files.sorted(by: { $0.2 < $1.2 }) where sum > limit * 8 / 10 && !kept.contains(Storage.id(f.0.lastPathComponent)) { try? FileManager.default.removeItem(at: f.0); sum -= f.1 }
     }
 
     private var db: OpaquePointer?
@@ -244,6 +248,12 @@ public final class Catalog: @unchecked Sendable {
         guard !paths.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         exec("BEGIN"); for p in paths { run("DELETE FROM media WHERE path=?", [p]); run("DELETE FROM unreadable WHERE path=?", [p]) }; exec("COMMIT")
+    }
+    /// Entries whose file was replaced by another one of the same name.
+    func drop(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        exec("BEGIN"); for i in ids { run("DELETE FROM media WHERE id=?", [i]) }; exec("COMMIT")
     }
     func items(at paths: [String]) -> [MediaItem] {
         var out: [Data] = []

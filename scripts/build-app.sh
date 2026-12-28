@@ -2,7 +2,7 @@
 # Builds Klatka.app and puts it into the Applications folder, where Raycast, Spotlight and the Launchpad find it.
 # build-app.sh [folder] puts it somewhere else instead. Needs only the Command Line Tools.
 set -euo pipefail
-cd "$(dirname "$0")/.."; VERSION=3.3; OLD="$(pwd -P)/Klatka.app"
+cd "$(dirname "$0")/.."; VERSION=3.4; OLD="$(pwd -P)/Klatka.app"
 # not everybody may write to /Applications; the one in the home folder is searched as well
 if [ $# -gt 0 ]; then DEST="$1"; elif [ -w /Applications ]; then DEST=/Applications; else DEST="$HOME/Applications"; fi
 mkdir -p "$DEST"; DEST="$(cd "$DEST" && pwd -P)"; FINAL="$DEST/Klatka.app"
@@ -27,6 +27,7 @@ cat > "$A/Info.plist" <<P
 <key>CFBundleName</key><string>Klatka</string><key>CFBundleIdentifier</key><string>io.github.bishonen.klatka</string><key>CFBundleExecutable</key><string>Klatka</string>
 <key>CFBundleIconFile</key><string>Klatka</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>$VERSION</string><key>CFBundleVersion</key><string>$VERSION</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string><key>LSArchitecturePriority</key><array><string>arm64</string></array><key>NSHighResolutionCapable</key><true/><key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSRemovableVolumesUsageDescription</key><string>Klatka reads the photos and videos on your memory card. It never changes them.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Klatka reads your photos and videos from the NAS. It never changes them.</string>
 </dict></plist>
 P

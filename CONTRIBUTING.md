@@ -15,6 +15,8 @@ To try something without touching your own library, use a separate profile. Klat
 
     CFFIXED_USER_HOME=/tmp/klatka-test out/Klatka.app/Contents/MacOS/Klatka
 
+`scripts/test-cards.sh out/Klatka.app folder-with-pictures` plays through what happens with a memory card, on a disk image and with a profile of its own.
+
 ## Rules that don't bend
 
 - **Photos are never changed.** Nothing may write to the photo folder. Every command on the NAS goes through `NASConnection`, which mounts the folder read-only first. For local folders, helper programs run in a sandbox that can't write there. Don't add a way around either of them.

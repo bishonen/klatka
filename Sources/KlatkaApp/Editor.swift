@@ -77,6 +77,7 @@ struct StripBar: View {
                 if let m = p.music { Text("\(Int(m.bpm.rounded())) BPM, \(m.key)").foregroundStyle(Ink.faint) }
             }
             if let w = model.working ?? model.originals.map({ "Fetching originals, \($0.0) of \($0.1)" }) { ProgressView().controlSize(.mini).scaleEffect(0.8); Text(w).foregroundStyle(Ink.faint) }
+            if model.originals == nil, let s = model.safe { Image(systemName: "sdcard").foregroundStyle(Ink.dim); Text(s).foregroundStyle(Ink.dim).lineLimit(1) }
             Spacer()
             Tool("rectangle.badge.plus", "When a shot gets shorter, a new picture takes the time. Off: the shot next to it gets longer (⇧ while dragging)", on: model.filling, size: 12) { model.filling.toggle() }
             Tool("hand.point.up.left", "Skimming: the picture follows the mouse over the timeline (S)", on: model.skimming, size: 12) { model.skimming.toggle() }

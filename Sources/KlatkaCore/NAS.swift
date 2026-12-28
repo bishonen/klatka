@@ -97,17 +97,20 @@ public struct Place: Codable, Sendable, Hashable, Identifiable {
     public var name = ""
     /// When it was last open, and when it was last asked for new files.
     public var opened = 0.0, checked = 0.0
+    /// Someone wanted this folder for one film, like a card.
+    public var once = false
     public var id: String { catalogue }
     var source: String { "\(host)|\(root)" }
     public init() {}
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         host = c.or(.host, ""); port = c.or(.port, 22); user = c.or(.user, ""); root = c.or(.root, ""); guardPath = c.or(.guardPath, "")
-        catalogue = c.or(.catalogue, ""); name = c.or(.name, ""); opened = c.or(.opened, 0); checked = c.or(.checked, 0)
+        catalogue = c.or(.catalogue, ""); name = c.or(.name, ""); opened = c.or(.opened, 0); checked = c.or(.checked, 0); once = c.or(.once, false)
     }
     /// "/home/Anna/Photos" is Anna's: a folder called what every photo folder is called says nothing.
     public var title: String {
         if !name.isEmpty { return name }
+        if Self.camera(root), let v = volume { return Cards.name(v) }
         let parts = root.split(separator: "/").map(String.init), plain: Set<String> = ["photos", "photo", "pictures", "bilder", "fotos", "zdjęcia", "zdjecia", "dcim", "images"]
         guard let last = parts.last else { return root }
         return plain.contains(last.lowercased()) && parts.count > 1 ? parts[parts.count - 2] : last
@@ -115,7 +118,7 @@ public struct Place: Codable, Sendable, Hashable, Identifiable {
     public var whereabouts: String { host.isEmpty ? root : "\(host):\(root)" }
     public var file: URL { Catalog.support.appendingPathComponent(catalogue) }
     /// The place a picture belongs to. Its id is made from both, so a film can never get a picture of the same name from another folder.
-    public static func of(_ m: MediaItem, in l: [Place]? = nil) -> Place? { (l ?? NASConfig.load().places).first { Importer.id(m.path, NASConfig.salt($0.catalogue)) == m.id } }
+    public static func of(_ m: MediaItem, in l: [Place]? = nil) -> Place? { (l ?? NASConfig.load().places).first { p in let s = NASConfig.salt(p.catalogue); return Importer.id(m.path, s) == m.id || m.stamp.map { Importer.id(m.path + "|" + $0, s) == m.id } ?? false } }
     /// Where most pictures of a film are.
     public static func of(_ p: Project) -> Place? {
         let l = NASConfig.load().places; var n: [String: Int] = [:]
@@ -267,7 +270,7 @@ for line in sys.stdin:
 
 extension NASConnection {
     static let wanted: Set<String> = ["nef", "arw", "dng", "cr2", "jpg", "jpeg", "heic", "mp4", "mov", "lrf"]
-    struct Listing { var time: Int64, files: [String], subs: [String] }
+    struct Listing { var time: Int64, files: [String], subs: [String], stamps: [String: String] = [:] }
     /// The folders in which something came, went or was renamed since `known`, and those that are gone.
     func changed(since known: [String: Int64]) throws -> (new: [String: Listing], gone: [String]) {
         guard let folder else {
@@ -289,7 +292,7 @@ extension NASConnection {
             for n in names where !n.hasPrefix(".") && n != "@eaDir" && n != "#recycle" {
                 let p = d.isEmpty ? n : d + "/" + n, ok = Self.wanted.contains((n as NSString).pathExtension.lowercased())
                 guard let k = look(at + "/" + n) else { continue }
-                if k.st_mode & S_IFMT == S_IFDIR { l.subs.append(p); if seen.insert(p).inserted { todo.append(p) } } else if ok, k.st_mode & S_IFMT == S_IFREG { l.files.append(p) }
+                if k.st_mode & S_IFMT == S_IFDIR { l.subs.append(p); if seen.insert(p).inserted { todo.append(p) } } else if ok, k.st_mode & S_IFMT == S_IFREG { l.files.append(p); l.stamps[p] = Cards.stamp(k) }
             }
             new[d] = l
         }
@@ -354,6 +357,7 @@ public final class NASPool: @unchecked Sendable {
     static func of(_ m: MediaItem, urgent: Bool = false) throws -> NASPool {
         guarded.lock(); let now = places ?? { let c = NASConfig.load(), x = (c.places, c); places = x; return x }(); guarded.unlock()
         guard let p = Place.of(m, in: now.0) else { throw KlatkaError("\(m.name) is from a folder Klatka no longer has on its list.") }
+        try Cards.check(m, p)
         return of(now.1.at(p), urgent: urgent)
     }
     /// The settings changed: nothing that was opened with the old ones is used again.

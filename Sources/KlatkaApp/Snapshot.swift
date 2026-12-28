@@ -44,6 +44,44 @@ import KlatkaCore
         }
     }
 
+    // --- version 3.4: memory cards. A script outside plugs in a disk image and changes what is on it (scripts/test-cards.sh)
+    static func cards(_ m: Model) async {
+        var bad = 0; let signals = value("--signals") ?? "/tmp"
+        func until(_ s: Double, _ f: () -> Bool) async { let t = Date(); while !f(), -t.timeIntervalSinceNow < s { try? await Task.sleep(for: .milliseconds(50)) } }
+        func say(_ w: String, _ ok: Bool) { print((ok ? "ok   " : "FAIL ") + w); if !ok { bad += 1 } }
+        func ask(_ w: String) async { print("DO \(w)"); let f = signals + "/" + w; await until(40) { FileManager.default.fileExists(atPath: f) } }
+        let home = m.here!
+        await until(20) { !m.everything.isEmpty && m.indexing == nil }; let usual = m.everything.count
+        say("starts with the usual folder, no card offered", !home.card && m.offered.isEmpty && usual > 0)
+        await ask("insert"); await until(10) { !m.offered.isEmpty }; say("the card is noticed", m.offered.count == 1)
+        guard let v = m.offered.first else { print("FAILED"); exit(1) }
+        m.use(card: v); await until(40) { !m.everything.isEmpty && m.indexing == nil }
+        let old = Set(m.everything.map(\.id)), name = "DSC_0710.JPG", was = m.everything.first { $0.name == name }?.id
+        say("“\(m.here?.title ?? "")” is open: \(old.count) files, \(Model.days(m.everything).count) days, \(m.albums.count) folders", m.here?.card == true && old.count == 620 && m.shown.count == 620)
+        let d = Model.days(m.everything)[0]; m.only(d.day); say("one day chosen: \(m.shown.count) files", m.shown.count == d.count && d.count < 620); m.everyDay(); say("and all of them again", m.shown.count == 620)
+        await ask("refill"); m.lookForNew(); await until(40) { m.indexing == nil && m.everything.count < 620 }
+        say("emptied and filled again: \(m.everything.count) files, \(old.intersection(m.everything.map(\.id)).count) old ones", m.everything.count == 16 && old.isDisjoint(with: m.everything.map(\.id)) && m.shown.count == 16)
+        let twin = m.everything.first { $0.name == name }; say("a new picture with an old name is a new picture", twin != nil && was != nil && twin!.id != was)
+        await until(60) { m.seeingNow == nil && m.everything.allSatisfy { m.analyses[$0.id] != nil } }; say("looked at by themselves", m.everything.allSatisfy { m.analyses[$0.id] != nil })
+        m.music = m.songs.first { $0.lastPathComponent.contains("Quiet") }; m.wholeSong = false; m.seconds = 30; m.brief.title = "Card"; m.make(); await until(60) { m.project != nil && m.busy == nil }
+        guard let p = m.project else { print("FAIL no film: \(m.error ?? "")"); exit(1) }
+        say("the song begins where it can be heard: at \(String(format: "%.1f", p.musicEdits[0].sourceStart)) s", abs(p.musicEdits[0].sourceStart - 7.9) < 0.3)
+        let sound = try? Mixer.mix(p, final: false); say("the first second of the film has music", (sound?[0].prefix(48000).map(abs).max() ?? 0) > 0.05)
+        await until(60) { m.originals == nil && m.safe != nil }; say("\(m.safe ?? "nothing said")", m.safe?.contains("can come out") == true)
+        try? p.save(Catalog.support.appendingPathComponent("Films/Card.klatka")); let own = Set(p.shots.flatMap { $0.cells.map(\.item.id) }); say("its pictures are protected", own.isSubset(of: Cards.kept()))
+        Storage.clear(kinds: ["originals"]); say("deleting the originals leaves them alone", own.isSubset(of: Cards.here()))
+        await until(30) { m.canEject }; m.eject(v); await until(20) { m.offline }; say("ejected: the film stays, \(m.items.count) pictures are left to choose from", m.project != nil && m.offline && !m.items.isEmpty && Set(m.items.map(\.id)).isSubset(of: Cards.here()))
+        let lost = AssetStore.fetchAll(p, progress: { _, _ in }); say("every original is still there without the card", lost.isEmpty)
+        await ask("again"); await until(20) { !m.offline && m.indexing == nil }; say("plugged in again: everything is back", !m.offline && m.items.count >= 15)
+        await ask("wipe"); m.lookForNew(); await until(20) { m.indexing == nil && m.everything.count == 1 }; let left = m.stock(.film).count
+        say("the card is emptied again, the film keeps its \(left - 1) pictures to choose from", m.everything.count == 1 && left == own.count + 1)
+        m.another(); await until(60) { m.busy == nil && m.project?.shots.isEmpty == false }; say("and can be cut again from them \(m.error ?? "")", m.error == nil)
+        m.close(); await until(30) { m.canEject }; m.eject(v); await until(20) { m.here?.catalogue == home.catalogue && !m.everything.isEmpty }; say("without a film, taking it out leads back to the usual folder\(m.here?.catalogue == home.catalogue ? "" : ": \(m.error ?? "no error"), offline \(m.offline), still there \(m.here?.there ?? false), \(m.status)")", m.here?.catalogue == home.catalogue && m.everything.count == usual && m.offered.isEmpty)
+        await ask("empty"); m.lookForNew(); await until(20) { m.indexing == nil && m.missing > 0 }; say("many files missing from a normal folder: \(m.missing), nothing is forgotten", m.missing > 500 && m.everything.count == usual)
+        m.missing = 0; m.lookForNew(all: true, trust: true); await until(20) { m.indexing == nil && m.everything.count < usual }; say("someone says they are deleted: \(m.everything.count) left", m.everything.count == 8 && m.missing == 0)
+        print(bad == 0 ? "ALL OK" : "\(bad) FAILED"); try? FileManager.default.removeItem(at: Model.filmFolder); exit(bad == 0 ? 0 : 1)
+    }
+
     /// `Klatka --exercise`: runs every edit on the open film and checks that it stays whole.
     static func exercise(_ m: Model) {
         guard CommandLine.arguments.contains("--exercise") else { return }
@@ -61,6 +99,7 @@ import KlatkaCore
         /// Waits for something that happens in the background, but not forever.
         @MainActor func until(_ s: Double = 8, _ f: () -> Bool) async { let t = Date(); while !f(), -t.timeIntervalSinceNow < s { try? await Task.sleep(for: .milliseconds(50)) } }
         Task { @MainActor in
+            if CommandLine.arguments.contains("--cards") { await cards(m); return }
             while m.project == nil || m.items.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
             let n = m.project!.shots.count, len = m.project!.duration
             if let other = value("--sound") {

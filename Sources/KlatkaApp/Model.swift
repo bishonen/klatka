@@ -32,6 +32,13 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     /// Folders that were ever open, and the one that is.
     @Published var places: [Place] = []
     @Published var here: Place?
+    /// Memory cards that are in the reader.
+    @Published var cards: [URL] = []
+    /// The card that is open has been taken out: only what has a copy on this Mac can still be used.
+    @Published var offline = false
+    var onMac: Set<String> = []
+    /// So many files were not found the last time; perhaps a disk is missing, perhaps someone deleted them.
+    @Published var missing = 0
     /// Counts up whenever another folder is opened: what comes back late from the old one is thrown away.
     var turn = 0
     var looking = TokenBox(), sights = TokenBox(), asked = Date.distantPast
@@ -107,18 +114,19 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
         var n: [String: Int] = [:]
         for i in all { n[i.album, default: 0] += 1 }
         albums = n.map { ($0.key, $0.value) }.sorted { $0.0.localizedCompare($1.0) == .orderedAscending }
+        if !folders.isSubset(of: n.keys) { folders.formIntersection(n.keys) }
         if open, let l = all.last, l.date > to.timeIntervalSince1970 { to = Date(timeIntervalSince1970: l.date) }
         settle()
     }
     /// Works out again which pictures can go into films.
-    func settle() { items = everything.filter { !(analyses[$0.id]?.0.look.utility ?? false) && !out.contains($0.id) }; refilter() }
+    func settle() { items = everything.filter { !(analyses[$0.id]?.0.look.utility ?? false) && !out.contains($0.id) && (!offline || onMac.contains($0.id)) }; refilter() }
     /// The film on screen in a new state that nobody has to undo.
     func replace(_ p: Project) { dirty = true; project = p }
     func stopWork() { looking.stop = true; indexing = nil; stopSeeing(); fetchStop.stop = true; originals = nil; working = nil; listener.stop(); player.pause() }
     /// Puts the film away. It is saved.
-    func close() { saveNow(); undo = []; redo = []; selected = nil; titleID = nil; project = nil; filmURL = nil; dirty = false; mode = .material }
+    func close() { saveNow(); undo = []; redo = []; selected = nil; titleID = nil; project = nil; filmURL = nil; dirty = false; mode = .material; safe = nil }
     func clearLibrary() {
-        turn += 1; catalog = nil; items = []; everything = []; shown = []; analyses = [:]; suggestions = []; albums = []; folders = []; out = []; chats = []; must = []; never = []; hits = nil; query = ""
+        turn += 1; catalog = nil; items = []; everything = []; shown = []; analyses = [:]; suggestions = []; albums = []; folders = []; out = []; chats = []; must = []; never = []; hits = nil; query = ""; missing = 0; offline = false
         status = "Opening \(here?.title ?? "your library")…"; asked = .distantPast
     }
     /// The shot the inspector shows; more can be chosen together with it.
@@ -152,6 +160,8 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     /// What happens in the background, in a few words.
     @Published var working: String?
     @Published var originals: (Int, Int)?
+    /// About a film made from a card: may it come out, or is something still missing?
+    @Published var safe: String?
     private var undo: [Project] = [], redo: [Project] = []
     let player = Player()
     private var bag = Set<AnyCancellable>()
@@ -164,18 +174,34 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
         brief.title = ""
         player.onPlay = { [weak self] in self?.listener.pause() }
         listener.onPlay = { [weak self] in self?.player.pause() }
-        if Setup.ready { start() } else { settling = true }
+        if !Self.testing || CommandLine.arguments.contains("--cards") { watchCards() }
+        if Setup.ready { leaveCard(); start() } else { settling = true }
     }
     /// The setup is on screen: at the first start, or because the photos are somewhere else now.
     @Published var settling = false
     /// Where the photos are, for sentences: "on the NAS", "in your folder".
     @Published var place = "on the NAS"
     func settled() { settling = false; stopWork(); if NASConfig.load().here.catalogue != here?.catalogue { close() }; clearLibrary(); start() }
+    /// Klatka was closed with a card open that isn't there any more: start with the usual photos, unless the last film came from it.
+    private func leaveCard() {
+        let c = NASConfig.load(), h = c.here; guard h.card, !h.there, let q = c.places.first(where: { !$0.card }) else { return }
+        if !Self.elsewhere, let s = UserDefaults.standard.string(forKey: "film"), let p = try? Project.load(URL(fileURLWithPath: s)), Place.of(p)?.catalogue == h.catalogue { return }
+        var n = c.at(q); try? n.save(); NASPool.forget()
+    }
     func start() {
         loadPlaces(); brief.language = FilmLanguage.standard
-        loadSongs(); let turn = turn
+        loadSongs(); let turn = turn, card = here?.card == true
+        offline = card && here?.there == false; onMac = offline ? Cards.here() : []
+        let read = card && !offline && (!Self.testing || CommandLine.arguments.contains("--cards")), stop = TokenBox()
+        if read { looking = stop; indexing = "Reading “\(here?.title ?? "the card")”…"; asked = Date() }
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let cat = try? Catalog() else { return }
+            // a card is read before anything is shown, so nothing from last time turns up
+            if read {
+                var bad: String?
+                do { _ = try Indexer.run(cat, progress: { n, k in Task { @MainActor in if self?.turn == turn, self?.catalog == nil { self?.indexing = "Reading \(n.formatted()) of \(k.formatted()) files" } } }, cancelled: { stop.stop }) } catch { bad = "\(error)" }
+                let said = bad; await MainActor.run { if let self, self.turn == turn { self.indexing = nil; self.loadPlaces(); if let said { self.error = said } } }
+            }
             let all = Importer.dedupe(cat.items())
             let an = cat.analyses()
             let out = cat.out()
@@ -188,9 +214,23 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
         catalog = c; analyses = an; out = no
         if let l = all.last { to = Date(timeIntervalSince1970: l.date) }
         // start with the last year of material
-        from = Date(timeIntervalSince1970: max(all.first?.date ?? 0, (all.last?.date ?? 0) - 365 * Self.day))
+        from = Date(timeIntervalSince1970: max(all.first?.date ?? 0, here?.card == true ? 0 : (all.last?.date ?? 0) - 365 * Self.day))
         reloaded(all)
         status = "\(all.count.formatted()) pictures and videos, \(all.count { an[$0.id] != nil }.formatted()) looked at"
+        suggest()
+        if let p = CommandLine.arguments.firstIndex(of: "--open").map({ CommandLine.arguments[$0 + 1] }) { open(URL(fileURLWithPath: p)) }
+        else if let m = project?.material { adopt(m) } else if project == nil, t == 0 { reopen() }
+        listFilms()
+        if here?.card == true {
+            if offline { status = "“\(here?.title ?? "")” is out. You see what is still on this Mac." }
+            else { let few = all.filter { an[$0.id] == nil }; if !few.isEmpty, few.count <= 600, !Self.testing || CommandLine.arguments.contains("--cards") { see(few) } }
+        } else if !Self.testing || CommandLine.arguments.contains("--check") { lookForNew(quiet: !all.isEmpty) }
+        Task.detached(priority: .background) { Catalog.trimCache() }
+    }
+
+    /// Occasions among everything that has been looked at.
+    func suggest() {
+        let all = everything, an = analyses, t = turn
         let seen = all.filter { an[$0.id] != nil }, lang = brief.language
         Task.detached(priority: .utility) { [weak self] in
             var b = Brief(); b.language = lang
@@ -201,11 +241,6 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
             }
             await MainActor.run { if self?.turn == t { self?.suggestions = s } }
         }
-        if let p = CommandLine.arguments.firstIndex(of: "--open").map({ CommandLine.arguments[$0 + 1] }) { open(URL(fileURLWithPath: p)) }
-        else if let m = project?.material { adopt(m) } else if project == nil, t == 0 { reopen() }
-        listFilms()
-        if !Self.testing || CommandLine.arguments.contains("--check") { lookForNew(quiet: !all.isEmpty) }
-        Task.detached(priority: .background) { Catalog.trimCache() }
     }
 
     func loadSongs() {
@@ -316,7 +351,7 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
         guard let cat = catalog, let song = music else { error = "Choose a song first: drop an audio file on the music box."; return }
         if surprise, let s = suggestions.randomElement() { use(s); brief.seed = .random(in: 1...999_999); brief.opening = .auto; brief.ending = .auto }
         player.pause(); listener.stop()
-        let mine = hits == nil ? inRange : shown
+        let old = again ? stock(.film) : [], mine = (hits == nil ? inRange : shown) + (again ? own.filter { m in old.contains { $0.id == m.id } } : [])
         var b = brief
         b.must = must; b.never = never; b.length = wholeSong ? nil : seconds
         (b.width, b.height) = ["16:9": (3840, 2160), "9:16": (2160, 3840), "1:1": (2160, 2160), "4:5": (2160, 2700)][format] ?? (3840, 2160)
@@ -447,13 +482,17 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
     func fetchOriginals() {
         guard let p = project else { return }
         fetchStop.stop = true; let stop = TokenBox(); fetchStop = stop
-        originals = (0, 1)
+        originals = (0, 1); safe = nil
         // its own thread: downloads block, and must not take the places of everything else
         Self.fetching.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             if stop.stop { return }
             func show(_ f: @escaping @MainActor (Model) -> Void) { DispatchQueue.main.async { MainActor.assumeIsolated { if !stop.stop, let self { f(self) } } } }
-            AssetStore.fetchAll(p, progress: { n, t in show { $0.originals = n == t ? nil : (n, t) } }, cancelled: { stop.stop })
-            show { $0.originals = nil; $0.player.upgraded() }
+            let bad = AssetStore.fetchAll(p, progress: { n, t in show { $0.originals = n == t ? nil : (n, t) } }, cancelled: { stop.stop })
+            let card = Place.of(p).flatMap { $0.card ? $0 : nil }
+            show { m in
+                m.originals = nil; m.player.upgraded()
+                m.safe = card.map { c in bad.isEmpty ? (c.there ? "Everything is on this Mac, “\(c.title)” can come out" : nil) : "\(bad.count) originals are missing. Connect “\(c.title)” to get them" } ?? nil
+            }
             // then take the pictures apart that will move in depth, while nobody is watching the film
             var seen = Set<String>()
             let deep = p.shots.flatMap { s in s.cells.filter { $0.item.kind == .photo && $0.burst.isEmpty && ($0.parallax > 0 || p.titles.contains { t in t.behind && t.start < s.end && t.end > s.start }) }.map(\.item) }
@@ -643,6 +682,12 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
         edit { $0 = p }; selected = a; player.seek(p.shots[a].start); fetchOriginals()
     }
 
+    /// Pictures of a film from a card that was emptied since then. They exist only as copies, and can still be used in this film.
+    var own: [MediaItem] {
+        guard here?.card == true, let p = project else { return [] }
+        var seen = Set(everything.map(\.id)); let l = p.shots.flatMap { $0.cells.flatMap { [$0.item] + $0.burst } }.filter { seen.insert($0.id).inserted }
+        if l.isEmpty { return [] }; let have = Cards.here(); return l.filter { have.contains($0.id) }
+    }
     // --- everything a film could be made of
     enum Scope: String, CaseIterable { case chapter = "Chapter", film = "Film", all = "Library" }
     /// The material of this chapter, of the time the film is about, or of the whole folder.
@@ -651,7 +696,7 @@ struct Suggestion: Identifiable { let id = UUID(); let title: String, sub: Strin
         if s == .chapter, let c = chapter { guard let d = Director.days(p, chapter: c) else { return [] }; return stock(.film).filter { d.contains($0.date) } }
         if let m = p.material {
             let a = (m.from / Self.day).rounded(.down) * Self.day, b = ((m.to / Self.day).rounded(.down) + 1) * Self.day, f = Set(m.folders)
-            return items.filter { $0.date >= a && $0.date < b && (f.isEmpty || f.contains($0.album)) && (m.chats ?? true || !chats.contains($0.id)) }
+            return (items + own).filter { $0.date >= a && $0.date < b && (f.isEmpty || f.contains($0.album)) && (m.chats ?? true || !chats.contains($0.id)) }
         }
         let d = p.shots.flatMap { $0.cells.map(\.item.date) }; guard let a = d.min(), let b = d.max() else { return [] }
         return items.filter { $0.date >= a - Self.day && $0.date <= b + Self.day }

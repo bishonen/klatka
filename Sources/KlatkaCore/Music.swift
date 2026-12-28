@@ -553,6 +553,23 @@ public struct MusicEdit: Codable, Hashable, Sendable {
 }
 
 public enum MusicFitter {
+    /// The parts of a song that a film plays: from where there is something to hear, or from just before it opens up.
+    public static func edits(_ m: MusicAnalysis, length: Double?, late: Bool = false) -> [MusicEdit] {
+        var s = audible(m)
+        if late {
+            // a bar about twelve seconds before, so the film still has a beginning
+            let want = m.drop - 12, room = m.duration - (length ?? 30)
+            if want > s + 4, let b = m.beats.indices.filter({ m.isDownbeat($0) && m.beats[$0] <= min(want, room) }).last, m.beats[b] > s { s = m.beats[b] }
+        }
+        let w = s > 0 ? apply([.init(sourceStart: s, duration: m.duration - s)], to: m) : m
+        return (length.map { fit(w, target: $0) } ?? [.init(sourceStart: 0, duration: w.duration)]).map { .init(sourceStart: $0.sourceStart + s, duration: $0.duration) }
+    }
+    /// Music videos often begin with seconds of silence, and a film that starts with them seems to have no music at all.
+    static func audible(_ m: MusicAnalysis) -> Double {
+        let loud = m.waveform.max() ?? 0; guard loud > 0, let k = m.waveform.firstIndex(where: { $0 > loud * 0.015 }) else { return 0 }
+        let t = Double(k) / 20 - 0.1; return t > 0.35 && t < m.duration * 0.5 ? t : 0
+    }
+
     /// Shortens a song to about `target` seconds by jumping between bars that sound alike, keeping intro, climax and ending.
     public static func fit(_ m: MusicAnalysis, target: Double, samples: [Float]? = nil) -> [MusicEdit] {
         guard target < m.duration - 4, m.beats.count > 32 else { return [.init(sourceStart: 0, duration: m.duration)] }
